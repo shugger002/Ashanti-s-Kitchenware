@@ -7,6 +7,6 @@ export async function GET() {
   if (!ops.promoPopupEnabled || ops.checkoutPaused) {
     return NextResponse.json({ items: [] });
   }
-  const { items } = await searchProducts({ onSale: true, pageSize: 8 });
+  const { items } = await searchProducts({ inPromo: true, pageSize: 8 });
   return NextResponse.json({ items });
 }

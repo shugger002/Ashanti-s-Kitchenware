@@ -16,6 +16,7 @@ export type ProductInput = {
   specifications: Record<string, string>;
   isActive: boolean;
   isFeatured: boolean;
+  isPromo: boolean;
   isNew: boolean;
   lowStockThreshold: number;
   seoTitle: string | null;
@@ -62,7 +63,7 @@ export async function upsertProduct(input: ProductInput, actorId: string, existi
                name=${input.name}, sku=${sku}, slug=${slug}, description=${input.description},
                category_id=${input.categoryId}, price=${price}, sale_price=${salePrice},
                specifications=${JSON.stringify(input.specifications)}::jsonb, is_active=${input.isActive},
-               is_featured=${input.isFeatured}, is_new=${input.isNew},
+               is_featured=${input.isFeatured}, is_promo=${input.isPromo}, is_new=${input.isNew},
                low_stock_threshold=${input.lowStockThreshold}, seo_title=${input.seoTitle},
                seo_description=${input.seoDescription}, updated_at=now()
              WHERE id=${id} AND archived_at IS NULL AND updated_at = ${expected}::timestamptz
@@ -73,7 +74,7 @@ export async function upsertProduct(input: ProductInput, actorId: string, existi
                name=${input.name}, sku=${sku}, slug=${slug}, description=${input.description},
                category_id=${input.categoryId}, price=${price}, sale_price=${salePrice},
                specifications=${JSON.stringify(input.specifications)}::jsonb, is_active=${input.isActive},
-               is_featured=${input.isFeatured}, is_new=${input.isNew},
+               is_featured=${input.isFeatured}, is_promo=${input.isPromo}, is_new=${input.isNew},
                low_stock_threshold=${input.lowStockThreshold}, seo_title=${input.seoTitle},
                seo_description=${input.seoDescription}, updated_at=now()
              WHERE id=${id} AND archived_at IS NULL
@@ -84,8 +85,8 @@ export async function upsertProduct(input: ProductInput, actorId: string, existi
       const inserted = await db.query<{ id: string }>(sql`
         INSERT INTO products (
            name, sku, slug, description, category_id, price, sale_price, specifications,
-           is_active, is_featured, is_new, low_stock_threshold, seo_title, seo_description
-         ) VALUES (${input.name},${sku},${slug},${input.description},${input.categoryId},${price},${salePrice},${JSON.stringify(input.specifications)}::jsonb,${input.isActive},${input.isFeatured},${input.isNew},${input.lowStockThreshold},${input.seoTitle},${input.seoDescription})
+           is_active, is_featured, is_promo, is_new, low_stock_threshold, seo_title, seo_description
+         ) VALUES (${input.name},${sku},${slug},${input.description},${input.categoryId},${price},${salePrice},${JSON.stringify(input.specifications)}::jsonb,${input.isActive},${input.isFeatured},${input.isPromo},${input.isNew},${input.lowStockThreshold},${input.seoTitle},${input.seoDescription})
          RETURNING id
       `);
       id = inserted.rows[0].id;
@@ -281,6 +282,7 @@ export async function importProductsFromCsv(input: {
           specifications: {},
           isActive: row.listed,
           isFeatured: row.featured,
+          isPromo: false,
           isNew: row.isNew,
           lowStockThreshold: row.lowStock,
           seoTitle: null,

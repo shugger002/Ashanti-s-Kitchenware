@@ -188,6 +188,7 @@ function toCard(item: DemoProduct): ProductCard {
     currency: "GHS",
     isNew: Boolean(item.isNew),
     isFeatured: Boolean(item.featured),
+    isPromo: false,
     isActive: true,
     categorySlug: item.categorySlug,
     categoryName: item.categoryName,
@@ -239,6 +240,7 @@ export function filterDemoProducts(filters: {
   featured?: boolean;
   isNew?: boolean;
   onSale?: boolean;
+  inPromo?: boolean;
 }): ProductCard[] {
   let items = demoProductCards.slice();
   const amount = (p: ProductCard) => Number(p.salePrice ?? p.price);
@@ -255,6 +257,11 @@ export function filterDemoProducts(filters: {
   if (filters.onSale) {
     items = items.filter((p) => p.salePrice != null && Number(p.salePrice) < Number(p.price));
     items.sort((a, b) => amount(a) / Number(a.price) - amount(b) / Number(b.price));
+  }
+  if (filters.inPromo) {
+    items = items.filter(
+      (p) => p.isPromo || (p.salePrice != null && Number(p.salePrice) < Number(p.price)),
+    );
   }
   if (filters.sort === "price_asc") items.sort((a, b) => amount(a) - amount(b));
   if (filters.sort === "price_desc") items.sort((a, b) => amount(b) - amount(a));

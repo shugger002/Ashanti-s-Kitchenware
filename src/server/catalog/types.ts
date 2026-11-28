@@ -47,6 +47,7 @@ export type ProductCard = {
   available: number;
   isNew: boolean;
   isFeatured: boolean;
+  isPromo: boolean;
   isActive: boolean;
   categorySlug: string | null;
   categoryName: string | null;

@@ -74,7 +74,7 @@ export async function HomeIntroAndAisles() {
 
 export async function HomeCatalog() {
   const [promo, featured, catalogue] = await Promise.all([
-    searchProducts({ onSale: true, pageSize: 8 }),
+    searchProducts({ inPromo: true, pageSize: 8 }),
     searchProducts({ featured: true, pageSize: 12 }),
     searchProducts({ pageSize: 16 }),
   ]);
@@ -109,7 +109,7 @@ export async function HomeCatalog() {
 
 export async function HomeArrivals() {
   const [promo, featured, catalogue, arrivals] = await Promise.all([
-    searchProducts({ onSale: true, pageSize: 8 }),
+    searchProducts({ inPromo: true, pageSize: 8 }),
     searchProducts({ featured: true, pageSize: 12 }),
     searchProducts({ pageSize: 16 }),
     searchProducts({ isNew: true, pageSize: 12 }),

@@ -52,7 +52,7 @@ const slidePhotos: Record<string, string> = {
 
 export async function HomeHero() {
   const [sale, featured] = await Promise.all([
-    searchProducts({ onSale: true, inStock: true, pageSize: 12 }),
+    searchProducts({ inPromo: true, inStock: true, pageSize: 12 }),
     searchProducts({ inStock: true, sort: "featured", pageSize: 48 }),
   ]);
   const chosen: ProductCard[] = [];

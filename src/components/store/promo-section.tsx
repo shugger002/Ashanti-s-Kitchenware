@@ -31,6 +31,9 @@ export function PromoDiscountedSection({
   const isPage = variant === "page";
   const cut = deepestCut(products);
   const count = products.length;
+  const reduced = products.filter(
+    (item) => item.salePrice != null && Number(item.salePrice) < Number(item.price),
+  ).length;
 
   if (products.length === 0) {
     if (!isPage) return null;
@@ -39,8 +42,8 @@ export function PromoDiscountedSection({
         <p className="text-xs uppercase tracking-[0.22em] text-accent">Promo · Accra</p>
         <h1 className="mt-3 text-3xl md:text-5xl">Nothing on promo right now</h1>
         <p className="mt-4 max-w-xl text-sm leading-relaxed text-muted">
-          Pieces appear here when staff set a sale price below the regular Ghana Cedi amount. There is no store-wide
-          percentage off unless a listing has that sale price.
+          Pieces appear here when staff tick Show in the promo section, or set a sale price below the regular Ghana
+          Cedi amount. There is no store-wide percentage off unless a listing has that sale price.
         </p>
         <Link href="/products" className={`${buttonClass("primary", "mt-8 h-12 w-full sm:w-auto")}`}>
           Browse the store
@@ -59,8 +62,11 @@ export function PromoDiscountedSection({
           {cut > 0 ? `Up to ${cut}% off selected pieces` : "Sale prices, on the listing"}
         </Heading>
         <p className="mx-auto mt-4 max-w-xl text-sm leading-relaxed text-white/90 md:text-base dark:text-muted">
-          {count} {count === 1 ? "piece has" : "pieces have"} a reduced Ghana Cedi price the shop actually entered.
-          Not a blanket discount. Demo listings stay labelled.
+          {count} {count === 1 ? "piece is" : "pieces are"} in this promo.
+          {reduced > 0
+            ? ` ${reduced} ${reduced === 1 ? "has" : "have"} a reduced Ghana Cedi price the shop entered.`
+            : " A lower price appears only when staff enter a sale price."}{" "}
+          Not a blanket discount.
         </p>
         {isPage ? (
           <Link

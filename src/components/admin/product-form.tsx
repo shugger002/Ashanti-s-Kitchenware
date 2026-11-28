@@ -180,6 +180,10 @@ export function ProductForm({
             <input type="checkbox" name="isFeatured" defaultChecked={product?.isFeatured} className="size-5 accent-[#c8102e]" />
           </label>
           <label className="flex min-h-12 items-center justify-between gap-3 py-3 text-sm">
+            Show in the promo section
+            <input type="checkbox" name="isPromo" defaultChecked={product?.isPromo} className="size-5 accent-[#c8102e]" />
+          </label>
+          <label className="flex min-h-12 items-center justify-between gap-3 py-3 text-sm">
             Mark as new
             <input type="checkbox" name="isNew" defaultChecked={product?.isNew} className="size-5 accent-[#c8102e]" />
           </label>

@@ -114,12 +114,14 @@ export async function countOnSaleProducts(): Promise<number> {
          FROM products
          WHERE archived_at IS NULL
            AND is_active = TRUE
-           AND sale_price IS NOT NULL
-           AND sale_price < price
+           AND (
+             is_promo = TRUE
+             OR (sale_price IS NOT NULL AND sale_price < price)
+           )
       `);
       return Number(result.rows[0]?.count ?? 0);
     },
-    ["count-on-sale"],
+    ["count-promo"],
     { revalidate: 30, tags: ["catalog"] },
   )();
 }
@@ -175,6 +177,7 @@ type ShopFilters = {
   featured?: boolean;
   isNew?: boolean;
   onSale?: boolean;
+  inPromo?: boolean;
   includeInactive?: boolean;
 };
 
@@ -191,6 +194,7 @@ function catalogCacheKey(filters: ShopFilters) {
     featured: Boolean(filters.featured),
     isNew: Boolean(filters.isNew),
     onSale: Boolean(filters.onSale),
+    inPromo: Boolean(filters.inPromo),
     includeInactive: Boolean(filters.includeInactive),
   });
 }
@@ -251,6 +255,9 @@ async function searchProductsLive(filters: ShopFilters): Promise<{
   if (filters.featured) where.push(sql`p.is_featured = TRUE`);
   if (filters.isNew) where.push(sql`p.is_new = TRUE`);
   if (filters.onSale) where.push(sql`p.sale_price IS NOT NULL AND p.sale_price < p.price`);
+  if (filters.inPromo) {
+    where.push(sql`(p.is_promo = TRUE OR (p.sale_price IS NOT NULL AND p.sale_price < p.price))`);
+  }
   if (filters.inStock) {
     where.push(sql`EXISTS (
       SELECT 1 FROM inventory i
@@ -265,8 +272,8 @@ async function searchProductsLive(filters: ShopFilters): Promise<{
         ? sql`COALESCE(p.sale_price, p.price) DESC`
         : filters.sort === "featured"
           ? sql`p.is_featured DESC, p.created_at DESC`
-          : filters.onSale
-            ? sql`(p.price - p.sale_price) / NULLIF(p.price, 0) DESC, p.updated_at DESC`
+          : filters.onSale || filters.inPromo
+            ? sql`p.is_promo DESC, (p.price - COALESCE(p.sale_price, p.price)) / NULLIF(p.price, 0) DESC, p.updated_at DESC`
             : sql`p.created_at DESC`;
 
   const whereSql = sqlAnd(where);
@@ -288,6 +295,7 @@ async function searchProductsLive(filters: ShopFilters): Promise<{
     currency: string;
     is_new: boolean;
     is_featured: boolean;
+    is_promo: boolean;
     is_active: boolean;
     category_slug: string | null;
     category_name: string | null;
@@ -301,7 +309,7 @@ async function searchProductsLive(filters: ShopFilters): Promise<{
     rating_average: string | null;
   }>(sql`
     SELECT p.id, p.slug, p.name, p.sku, p.price::text, p.sale_price::text, p.currency,
-            p.is_new, p.is_featured, p.is_active, c.slug AS category_slug, c.name AS category_name,
+            p.is_new, p.is_featured, p.is_promo, p.is_active, c.slug AS category_slug, c.name AS category_name,
             img.id AS image_id, img.url AS image_url, img.alt AS image_alt, img.storage_key,
             COALESCE(inv.available, 0)::text AS available,
             COALESCE(pal.colors, '[]'::json) AS colors,
@@ -359,6 +367,7 @@ async function searchProductsLive(filters: ShopFilters): Promise<{
       currency: row.currency,
       isNew: row.is_new,
       isFeatured: row.is_featured,
+      isPromo: row.is_promo,
       isActive: row.is_active,
       categorySlug: row.category_slug,
       categoryName: row.category_name,
@@ -512,6 +521,7 @@ async function loadProductBySlug(slug: string, opts?: { includeInactive?: boolea
     currency: string;
     is_new: boolean;
     is_featured: boolean;
+    is_promo: boolean;
     is_active: boolean;
     has_variants: boolean;
     seo_title: string | null;
@@ -526,7 +536,7 @@ async function loadProductBySlug(slug: string, opts?: { includeInactive?: boolea
   }>(sql`
     SELECT p.id, p.slug, p.name, p.sku, p.description, p.specifications,
             p.price::text AS price, p.sale_price::text AS sale_price, p.currency,
-            p.is_new, p.is_featured, p.is_active, p.has_variants,
+            p.is_new, p.is_featured, p.is_promo, p.is_active, p.has_variants,
             p.seo_title, p.seo_description, p.category_id, p.low_stock_threshold,
             p.updated_at::text AS updated_at,
             c.slug AS category_slug, c.name AS category_name,
@@ -623,6 +633,7 @@ async function loadProductBySlug(slug: string, opts?: { includeInactive?: boolea
     currency: row.currency,
     isNew: row.is_new,
     isFeatured: row.is_featured,
+    isPromo: row.is_promo,
     isActive: row.is_active,
     hasVariants: row.has_variants,
     seoTitle: row.seo_title,

@@ -24,6 +24,7 @@ function touchCatalog(productId?: string) {
   revalidatePath("/admin/products");
   if (productId) revalidatePath(`/admin/products/${productId}`);
   revalidatePath("/");
+  revalidatePath("/promo");
   revalidatePath("/products");
   revalidatePath("/shop", "layout");
 }
@@ -72,6 +73,7 @@ export async function saveProduct(formData: FormData) {
         specifications,
         isActive: bool(formData, "isActive"),
         isFeatured: bool(formData, "isFeatured"),
+        isPromo: bool(formData, "isPromo"),
         isNew: bool(formData, "isNew"),
         lowStockThreshold: Number(formData.get("lowStockThreshold") ?? 3),
         seoTitle: String(formData.get("seoTitle") || "") || null,

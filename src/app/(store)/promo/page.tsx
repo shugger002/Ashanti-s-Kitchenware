@@ -11,7 +11,7 @@ export const metadata = pageMeta({
 });
 
 export default async function PromoPage() {
-  const { items } = await searchProducts({ onSale: true, pageSize: 48 });
+  const { items } = await searchProducts({ inPromo: true, pageSize: 48 });
   return (
     <div>
       <nav className="mx-auto max-w-6xl px-4 pt-6 text-sm text-muted lg:px-8 lg:pt-8">
