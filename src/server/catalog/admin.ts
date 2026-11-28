@@ -384,6 +384,19 @@ export async function deleteProductImage(productId: string, imageId: string): Pr
   }
 }
 
+export async function setProductPromo(productId: string, inPromo: boolean, actorId: string): Promise<void> {
+  await query(
+    sql`UPDATE products SET is_promo = ${inPromo}, updated_at = now() WHERE id = ${productId} AND archived_at IS NULL`,
+  );
+  await writeAuditLog({
+    actorUserId: actorId,
+    action: inPromo ? "product.promo.add" : "product.promo.remove",
+    entityType: "product",
+    entityId: productId,
+    metadata: { inPromo },
+  });
+}
+
 export async function setProductSalePrice(
   productId: string,
   salePrice: number | null,

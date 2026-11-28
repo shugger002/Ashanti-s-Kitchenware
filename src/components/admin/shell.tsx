@@ -15,6 +15,7 @@ import {
   Menu,
   Package,
   PanelLeft,
+  Megaphone,
   Percent,
   Plus,
   Settings,
@@ -59,6 +60,7 @@ const groups: { label: string; items: NavItem[] }[] = [
   {
     label: "Selling",
     items: [
+      { href: "/admin/promo", label: "Promo", permission: "products.write", icon: Megaphone },
       { href: "/admin/promotions", label: "Discounts", permission: "products.write", icon: Percent },
       { href: "/admin/coupons", label: "Coupons", permission: "products.write", icon: TicketPercent },
       { href: "/admin/customers", label: "Customers", permission: "customers.read", icon: Contact },

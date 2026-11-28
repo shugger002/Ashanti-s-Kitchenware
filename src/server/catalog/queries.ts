@@ -411,6 +411,7 @@ export type AdminProductRow = {
   available: number;
   isActive: boolean;
   isFeatured: boolean;
+  isPromo: boolean;
   imageUrl: string | null;
 };
 
@@ -434,6 +435,7 @@ export async function listAdminProducts(filters: {
       available: item.available,
       isActive: item.isActive,
       isFeatured: item.isFeatured,
+      isPromo: item.isPromo,
       imageUrl: item.primaryImage?.url ?? null,
     }));
     if (shop === "on") items = items.filter((item) => item.isActive);
@@ -464,9 +466,10 @@ export async function listAdminProducts(filters: {
     available: string;
     is_active: boolean;
     is_featured: boolean;
+    is_promo: boolean;
     image_url: string | null;
   }>(sql`
-    SELECT p.id, p.name, p.sku, p.slug, p.price::text, p.sale_price::text, p.is_active, p.is_featured,
+    SELECT p.id, p.name, p.sku, p.slug, p.price::text, p.sale_price::text, p.is_active, p.is_featured, p.is_promo,
             c.name AS category_name,
             img.url AS image_url,
             COALESCE((
@@ -495,6 +498,7 @@ export async function listAdminProducts(filters: {
     available: Number(row.available),
     isActive: row.is_active,
     isFeatured: row.is_featured,
+    isPromo: row.is_promo,
     imageUrl: row.image_url,
   }));
 }
