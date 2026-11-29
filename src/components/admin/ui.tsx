@@ -200,6 +200,12 @@ export function deskActionLabel(action: string) {
     "coupon.deactivate": "Turned a coupon off",
     "review.publish": "Published a review",
     "review.unpublish": "Hid a review",
+    "product.wholesale": "Changed wholesale prices",
+    "wholesale.customer_create": "Added a wholesale customer",
+    "wholesale.customer_update": "Edited a wholesale customer",
+    "wholesale.credit_terms": "Changed credit terms",
+    "wholesale.payment": "Took a wholesale payment",
+    "wholesale.payment_reverse": "Reversed a wholesale payment",
   };
   return labels[action] ?? action.replaceAll(".", " · ");
 }
@@ -212,6 +218,7 @@ export function paymentLabel(status: string) {
   const labels: Record<string, string> = {
     paid: "Paid",
     unpaid: "Unpaid",
+    partially_paid: "Part paid",
     pending: "Pending",
     failed: "Failed",
     refunded: "Refunded",
@@ -247,7 +254,7 @@ export function StatusPill({
 
 export function paymentTone(status: string): "ok" | "attention" | "muted" {
   if (status === "paid") return "ok";
-  if (status === "failed" || status === "pending" || status === "unpaid") return "attention";
+  if (status === "failed" || status === "pending" || status === "unpaid" || status === "partially_paid") return "attention";
   return "muted";
 }
 

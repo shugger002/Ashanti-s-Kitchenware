@@ -33,6 +33,9 @@ export const PERMISSIONS = {
   "settings.write": ["super_admin", "store_admin", "developer"],
   "users.write": ["super_admin", "developer"],
   "payments.capture": ["super_admin", "store_admin", "developer"],
+  "wholesale.read": ["super_admin", "store_admin", "order_manager", "developer"],
+  "wholesale.write": ["super_admin", "store_admin", "order_manager", "developer"],
+  "wholesale.credit": ["super_admin", "store_admin", "developer"],
   "ops.write": ["developer"],
 } as const;
 

@@ -7,6 +7,7 @@ import {
   Activity,
   BarChart3,
   Box,
+  Building2,
   HeartPulse,
   ScrollText,
   ClipboardList,
@@ -64,6 +65,7 @@ const groups: { label: string; items: NavItem[] }[] = [
       { href: "/admin/promotions", label: "Discounts", permission: "products.write", icon: Percent },
       { href: "/admin/coupons", label: "Coupons", permission: "products.write", icon: TicketPercent },
       { href: "/admin/customers", label: "Customers", permission: "customers.read", icon: Contact },
+      { href: "/admin/wholesale", label: "Wholesale", permission: "wholesale.read", icon: Building2 },
     ],
   },
   {
