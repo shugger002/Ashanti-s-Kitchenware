@@ -50,7 +50,7 @@ export const checkoutSchema = z.object({
 
 export type CheckoutInput = z.infer<typeof checkoutSchema>;
 
-function publicRef(): string {
+export function publicRef(): string {
   const stamp = new Date().toISOString().slice(0, 10).replaceAll("-", "");
   return `AK-${stamp}-${randomBytes(8).toString("hex").toUpperCase()}`;
 }

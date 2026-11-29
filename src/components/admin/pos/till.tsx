@@ -1,0 +1,591 @@
+"use client";
+
+import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { useMemo, useRef, useState, useTransition } from "react";
+import { Minus, Plus, ScanLine, Search, Trash2, X } from "lucide-react";
+import { completeTillSaleAction } from "@/app/admin/pos/actions";
+import type { TillSale } from "@/server/pos/sale";
+import {
+  availableFor,
+  cashChange,
+  findBySku,
+  lineKey,
+  quickTenders,
+  searchTill,
+  tillPricingCatalog,
+  TILL_METHODS,
+  type TillMethod,
+  type TillProduct,
+} from "@/lib/till";
+import { priceBasket, PricingError, type BasketLine, type PricedBasket } from "@/lib/wholesale-pricing";
+import { formatGhs } from "@/lib/money";
+import { buttonClass } from "@/components/ui/button";
+import { cn } from "@/lib/utils";
+
+const METHOD_LABEL: Record<TillMethod, string> = { cash: "Cash", momo: "Mobile money", card: "Card" };
+
+function newKey() {
+  return typeof crypto !== "undefined" && "randomUUID" in crypto
+    ? crypto.randomUUID()
+    : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+}
+
+function priceOf(product: TillProduct) {
+  return product.salePrice ?? product.price;
+}
+
+export function Till({ products, cashierName }: { products: TillProduct[]; cashierName: string }) {
+  const router = useRouter();
+  const searchRef = useRef<HTMLInputElement>(null);
+  const [text, setText] = useState("");
+  const [category, setCategory] = useState<string | null>(null);
+  const [basket, setBasket] = useState<BasketLine[]>([]);
+  const [picker, setPicker] = useState<TillProduct | null>(null);
+  const [method, setMethod] = useState<TillMethod>("cash");
+  const [tendered, setTendered] = useState("");
+  const [reference, setReference] = useState("");
+  const [customerOpen, setCustomerOpen] = useState(false);
+  const [customerName, setCustomerName] = useState("");
+  const [customerPhone, setCustomerPhone] = useState("");
+  const [notice, setNotice] = useState("");
+  const [error, setError] = useState("");
+  const [sale, setSale] = useState<TillSale | null>(null);
+  const [saleKey, setSaleKey] = useState(newKey);
+  const [pending, startTransition] = useTransition();
+
+  const byId = useMemo(() => new Map(products.map((product) => [product.productId, product])), [products]);
+  const catalog = useMemo(() => tillPricingCatalog(products), [products]);
+  const categories = useMemo(
+    () => [...new Set(products.map((product) => product.category).filter((c): c is string => Boolean(c)))].sort(),
+    [products],
+  );
+  const shown = useMemo(() => searchTill(products, text, category).slice(0, 120), [products, text, category]);
+
+  const priced = useMemo((): { basket: PricedBasket | null; problem: string } => {
+    if (basket.length === 0) return { basket: null, problem: "" };
+    try {
+      return { basket: priceBasket("retail", basket, catalog), problem: "" };
+    } catch (problem) {
+      return {
+        basket: null,
+        problem: problem instanceof PricingError ? problem.message : "Something in the basket cannot be priced.",
+      };
+    }
+  }, [basket, catalog]);
+
+  const total = priced.basket?.subtotal ?? 0;
+  const tenderedNumber = tendered.trim() ? Number(tendered) : Number.NaN;
+  const change = method === "cash" ? cashChange(total, tenderedNumber) : 0;
+  const overStock = basket.filter((line) => {
+    const product = byId.get(line.productId);
+    return !product || line.quantity > availableFor(product, line.variantId);
+  });
+  const paymentReady =
+    method === "cash" ? change != null : reference.trim().length >= 4;
+  const canComplete = Boolean(priced.basket) && overStock.length === 0 && paymentReady && !pending;
+
+  function changeBasket(next: BasketLine[]) {
+    setBasket(next);
+    setError("");
+  }
+
+  function add(product: TillProduct, variantId: string | null) {
+    const stock = availableFor(product, variantId);
+    const key = lineKey({ productId: product.productId, variantId });
+    const current = basket.find((line) => lineKey(line) === key);
+    const label = variantId ? `${product.name}, ${product.variants.find((v) => v.id === variantId)?.name}` : product.name;
+    if ((current?.quantity ?? 0) + 1 > stock) {
+      setNotice(stock === 0 ? `${label} is sold out.` : `Only ${stock} of ${label} on the shelf.`);
+      return;
+    }
+    setNotice("");
+    changeBasket(
+      current
+        ? basket.map((line) => (lineKey(line) === key ? { ...line, quantity: line.quantity + 1 } : line))
+        : [...basket, { productId: product.productId, variantId, quantity: 1 }],
+    );
+  }
+
+  function choose(product: TillProduct) {
+    if (product.variants.length > 0) setPicker(product);
+    else add(product, null);
+  }
+
+  function setQuantity(key: string, quantity: number) {
+    if (!Number.isFinite(quantity)) return;
+    const whole = Math.max(0, Math.min(9999, Math.floor(quantity)));
+    changeBasket(
+      whole === 0
+        ? basket.filter((line) => lineKey(line) !== key)
+        : basket.map((line) => (lineKey(line) === key ? { ...line, quantity: whole } : line)),
+    );
+  }
+
+  function onSearchKey(event: React.KeyboardEvent<HTMLInputElement>) {
+    if (event.key !== "Enter") return;
+    event.preventDefault();
+    const hit = findBySku(products, text);
+    if (hit) {
+      add(hit.product, hit.variantId);
+      setText("");
+      return;
+    }
+    if (shown.length === 1) {
+      choose(shown[0]);
+      setText("");
+      return;
+    }
+    if (text.trim()) setNotice(`No product with the code “${text.trim()}”.`);
+  }
+
+  function clearSale() {
+    setBasket([]);
+    setTendered("");
+    setReference("");
+    setCustomerName("");
+    setCustomerPhone("");
+    setCustomerOpen(false);
+    setMethod("cash");
+    setError("");
+    setNotice("");
+  }
+
+  function startNewSale() {
+    clearSale();
+    setSale(null);
+    setSaleKey(newKey());
+    searchRef.current?.focus();
+  }
+
+  function complete() {
+    if (!canComplete || !priced.basket) return;
+    setError("");
+    startTransition(async () => {
+      const result = await completeTillSaleAction({
+        lines: basket,
+        method,
+        amountTendered: method === "cash" ? tenderedNumber : null,
+        reference: method === "cash" ? null : reference,
+        customerName,
+        customerPhone,
+        idempotencyKey: saleKey,
+        expectedTotal: total,
+      });
+      if (result.ok) {
+        setSale(result.sale);
+        clearSale();
+      } else {
+        setError(result.error);
+      }
+      router.refresh();
+    });
+  }
+
+  return (
+    <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_25rem] lg:items-start">
+      <section aria-label="Products" className="min-w-0">
+        <div className="admin-panel flex flex-col gap-3 p-3">
+          <div className="relative">
+            <Search className="pointer-events-none absolute left-3 top-1/2 size-5 -translate-y-1/2 text-muted" aria-hidden />
+            <label htmlFor="till-search" className="sr-only">
+              Search or scan a product
+            </label>
+            <input
+              id="till-search"
+              ref={searchRef}
+              value={text}
+              onChange={(event) => {
+                setText(event.target.value);
+                setNotice("");
+              }}
+              onKeyDown={onSearchKey}
+              autoFocus
+              autoComplete="off"
+              enterKeyHint="search"
+              placeholder="Search by name, or scan or type a code"
+              className="input h-14 min-h-14 w-full text-base"
+              style={{ paddingLeft: "2.75rem", paddingRight: "2.75rem" }}
+            />
+            {text ? (
+              <button
+                type="button"
+                onClick={() => {
+                  setText("");
+                  searchRef.current?.focus();
+                }}
+                className="absolute right-2 top-1/2 inline-flex size-10 -translate-y-1/2 items-center justify-center text-muted hover:text-foreground"
+                aria-label="Clear search"
+              >
+                <X className="size-5" aria-hidden />
+              </button>
+            ) : (
+              <ScanLine className="pointer-events-none absolute right-3 top-1/2 size-5 -translate-y-1/2 text-muted" aria-hidden />
+            )}
+          </div>
+          {categories.length > 1 ? (
+            <div className="-mx-1 flex gap-2 overflow-x-auto px-1 pb-1">
+              {[null, ...categories].map((name) => (
+                <button
+                  key={name ?? "all"}
+                  type="button"
+                  onClick={() => setCategory(name)}
+                  className={cn(
+                    buttonClass("ghost", "h-10 min-h-10 shrink-0 px-3 text-sm"),
+                    category === name && "bg-foreground text-background hover:bg-foreground",
+                  )}
+                >
+                  {name ?? "Everything"}
+                </button>
+              ))}
+            </div>
+          ) : null}
+          {notice ? (
+            <p className="text-sm text-accent" role="status">
+              {notice}
+            </p>
+          ) : null}
+        </div>
+
+        {shown.length === 0 ? (
+          <p className="admin-panel mt-3 px-4 py-10 text-center text-sm text-muted">
+            {products.length === 0 ? "No products are on sale yet." : "Nothing matches. Try another word or clear the search."}
+          </p>
+        ) : (
+          <ul className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-3 xl:grid-cols-4">
+            {shown.map((product) => {
+              const stock =
+                product.variants.length > 0
+                  ? product.variants.reduce((sum, variant) => sum + variant.available, 0)
+                  : (product.available ?? 0);
+              const soldOut = stock === 0;
+              return (
+                <li key={product.productId}>
+                  <button
+                    type="button"
+                    onClick={() => choose(product)}
+                    disabled={soldOut}
+                    className={cn(
+                      "admin-panel flex h-full w-full flex-col p-2 text-left transition-transform active:scale-[0.98]",
+                      soldOut ? "cursor-not-allowed opacity-50" : "hover:border-accent/40",
+                    )}
+                  >
+                    <span className="block aspect-[4/3] w-full overflow-hidden bg-surface">
+                      {product.imageUrl ? (
+                        // eslint-disable-next-line @next/next/no-img-element
+                        <img src={product.imageUrl} alt="" loading="lazy" className="size-full object-contain p-1" />
+                      ) : null}
+                    </span>
+                    <span className="mt-2 line-clamp-2 min-h-10 text-sm leading-5">{product.name}</span>
+                    <span className="mt-1 flex flex-wrap items-baseline justify-between gap-x-2">
+                      <span className="font-medium tabular-nums">{formatGhs(priceOf(product))}</span>
+                      <span className={cn("text-xs", stock <= 3 ? "text-accent" : "text-muted")}>
+                        {soldOut ? "Sold out" : `${stock} left`}
+                      </span>
+                    </span>
+                    {product.variants.length > 0 ? (
+                      <span className="mt-0.5 text-xs text-muted">{product.variants.length} colours</span>
+                    ) : null}
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </section>
+
+      <aside aria-label="Sale" className="admin-panel flex flex-col p-0 lg:sticky lg:top-4 lg:max-h-[calc(100dvh-2rem)] lg:overflow-y-auto">
+        {sale ? (
+          <div className="flex flex-col gap-4 p-5" role="status">
+            <p className="text-[11px] uppercase tracking-[0.16em] text-muted">Sale complete</p>
+            {sale.method === "cash" ? (
+              <div>
+                <p className="text-sm text-muted">Give change</p>
+                <p className="font-serif text-5xl tabular-nums">{formatGhs(sale.change)}</p>
+                <p className="mt-2 text-sm text-muted">
+                  Took {formatGhs(sale.amountTendered ?? sale.total)} for {formatGhs(sale.total)}
+                </p>
+              </div>
+            ) : (
+              <div>
+                <p className="text-sm text-muted">Paid by {METHOD_LABEL[sale.method].toLowerCase()}</p>
+                <p className="font-serif text-5xl tabular-nums">{formatGhs(sale.total)}</p>
+              </div>
+            )}
+            <p className="text-sm">
+              {sale.itemCount} {sale.itemCount === 1 ? "item" : "items"} · {sale.publicRef}
+              {sale.duplicate ? <span className="block text-muted">This sale was already saved, so it was not added twice.</span> : null}
+            </p>
+            <div className="flex flex-col gap-2">
+              <button type="button" onClick={startNewSale} className={buttonClass("primary", "h-14 min-h-14 w-full text-base")} autoFocus>
+                New sale
+              </button>
+              <Link href={`/admin/orders/${sale.orderId}`} className={buttonClass("secondary", "h-12 min-h-12 w-full")}>
+                Open the order
+              </Link>
+            </div>
+          </div>
+        ) : (
+          <>
+            <div className="flex items-center justify-between border-b border-border px-4 py-3">
+              <h2 className="text-lg">Basket</h2>
+              {basket.length > 0 ? (
+                <button type="button" onClick={clearSale} className="text-sm text-muted hover:text-accent">
+                  Clear
+                </button>
+              ) : (
+                <span className="text-xs text-muted">{cashierName}</span>
+              )}
+            </div>
+
+            <div>
+              {basket.length === 0 ? (
+                <p className="px-4 py-10 text-center text-sm text-muted">Tap a product or scan a code to start a sale.</p>
+              ) : (
+                <ul className="divide-y divide-border">
+                  {basket.map((line) => {
+                    const key = lineKey(line);
+                    const product = byId.get(line.productId);
+                    const pricedLine = priced.basket?.lines.find((p) => lineKey(p) === key);
+                    const stock = product ? availableFor(product, line.variantId) : 0;
+                    const short = line.quantity > stock;
+                    return (
+                      <li key={key} className="px-4 py-3">
+                        <div className="flex items-start justify-between gap-3">
+                          <p className="min-w-0 text-sm leading-5">{pricedLine?.name ?? product?.name ?? "No longer for sale"}</p>
+                          <p className="shrink-0 text-sm font-medium tabular-nums">
+                            {pricedLine ? formatGhs(pricedLine.lineTotal) : "—"}
+                          </p>
+                        </div>
+                        <div className="mt-2 flex items-center justify-between gap-3">
+                          <div className="flex items-center">
+                            <button
+                              type="button"
+                              onClick={() => setQuantity(key, line.quantity - 1)}
+                              className="inline-flex size-11 items-center justify-center border border-border"
+                              aria-label="One less"
+                            >
+                              {line.quantity === 1 ? <Trash2 className="size-4" aria-hidden /> : <Minus className="size-4" aria-hidden />}
+                            </button>
+                            <label className="sr-only" htmlFor={`qty-${key}`}>
+                              Quantity
+                            </label>
+                            <input
+                              id={`qty-${key}`}
+                              type="number"
+                              inputMode="numeric"
+                              min={1}
+                              max={9999}
+                              value={line.quantity}
+                              onChange={(event) => setQuantity(key, Number(event.target.value))}
+                              className="h-11 w-14 border-y border-border bg-background text-center tabular-nums"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => product && add(product, line.variantId)}
+                              className="inline-flex size-11 items-center justify-center border border-border"
+                              aria-label="One more"
+                            >
+                              <Plus className="size-4" aria-hidden />
+                            </button>
+                          </div>
+                          <p className="text-xs text-muted tabular-nums">
+                            {pricedLine ? `${formatGhs(pricedLine.unitPrice)} each` : ""}
+                          </p>
+                        </div>
+                        {short ? (
+                          <p className="mt-1 text-xs text-accent">{stock === 0 ? "None left on the shelf." : `Only ${stock} on the shelf.`}</p>
+                        ) : null}
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+            </div>
+
+            <div className="border-t border-border p-4">
+              {priced.problem ? <p className="mb-3 text-sm text-accent">{priced.problem}</p> : null}
+              <div className="flex items-baseline justify-between">
+                <span className="text-sm text-muted">Total</span>
+                <span className="font-serif text-3xl tabular-nums">{formatGhs(total)}</span>
+              </div>
+
+              <div className="mt-4 grid grid-cols-3 gap-1" role="radiogroup" aria-label="How the customer pays">
+                {TILL_METHODS.map((option) => (
+                  <button
+                    key={option}
+                    type="button"
+                    role="radio"
+                    aria-checked={method === option}
+                    onClick={() => {
+                      setMethod(option);
+                      setError("");
+                    }}
+                    className={cn(
+                      buttonClass("ghost", "h-12 min-h-12 px-2 text-sm"),
+                      "border border-border",
+                      method === option && "border-foreground bg-foreground text-background hover:bg-foreground",
+                    )}
+                  >
+                    {METHOD_LABEL[option]}
+                  </button>
+                ))}
+              </div>
+
+              {method === "cash" ? (
+                <div className="mt-3">
+                  <label className="block text-sm" htmlFor="till-tendered">
+                    Cash taken (GH₵)
+                  </label>
+                  <input
+                    id="till-tendered"
+                    type="number"
+                    inputMode="decimal"
+                    step="0.01"
+                    min="0"
+                    value={tendered}
+                    onChange={(event) => setTendered(event.target.value)}
+                    className="input mt-1 h-12 min-h-12 text-lg tabular-nums"
+                  />
+                  {total > 0 ? (
+                    <div className="mt-2 flex flex-wrap gap-1">
+                      {quickTenders(total).map((amount) => (
+                        <button
+                          key={amount}
+                          type="button"
+                          onClick={() => setTendered(amount.toFixed(2))}
+                          className={buttonClass("secondary", "h-10 min-h-10 px-3 text-sm tabular-nums")}
+                        >
+                          {amount === total ? "Exact" : formatGhs(amount)}
+                        </button>
+                      ))}
+                    </div>
+                  ) : null}
+                  <p className="mt-2 flex items-baseline justify-between text-sm">
+                    <span className="text-muted">Change</span>
+                    <span className={cn("text-lg tabular-nums", change == null && tendered && "text-accent")}>
+                      {change == null ? (tendered ? "Not enough cash" : "—") : formatGhs(change)}
+                    </span>
+                  </p>
+                </div>
+              ) : (
+                <div className="mt-3">
+                  <label className="block text-sm" htmlFor="till-reference">
+                    {method === "momo" ? "Transaction ID" : "Approval code"}
+                  </label>
+                  <span className="mt-0.5 block text-xs text-muted">
+                    {method === "momo"
+                      ? "Only complete the sale after the money shows on the shop phone."
+                      : "Only complete the sale after the card machine says approved."}
+                  </span>
+                  <input
+                    id="till-reference"
+                    value={reference}
+                    onChange={(event) => setReference(event.target.value)}
+                    autoComplete="off"
+                    className="input mt-1 h-12 min-h-12"
+                  />
+                </div>
+              )}
+
+              <div className="mt-3">
+                {customerOpen ? (
+                  <div className="grid gap-2 sm:grid-cols-2">
+                    <label className="block text-xs">
+                      Customer name
+                      <input
+                        value={customerName}
+                        onChange={(event) => setCustomerName(event.target.value)}
+                        maxLength={120}
+                        className="input mt-1 h-11 min-h-11"
+                      />
+                    </label>
+                    <label className="block text-xs">
+                      Phone
+                      <input
+                        value={customerPhone}
+                        onChange={(event) => setCustomerPhone(event.target.value)}
+                        inputMode="tel"
+                        autoComplete="off"
+                        className="input mt-1 h-11 min-h-11"
+                      />
+                    </label>
+                  </div>
+                ) : (
+                  <button type="button" onClick={() => setCustomerOpen(true)} className="text-sm text-muted hover:text-accent">
+                    Add customer name or phone (optional)
+                  </button>
+                )}
+              </div>
+
+              {error ? (
+                <p className="mt-3 border border-accent/30 bg-accent/10 px-3 py-2 text-sm text-accent" role="alert">
+                  {error}
+                </p>
+              ) : null}
+              <button
+                type="button"
+                onClick={complete}
+                disabled={!canComplete}
+                className={buttonClass("primary", "mt-4 h-14 min-h-14 w-full text-base disabled:opacity-50")}
+              >
+                {pending ? "Saving…" : total > 0 ? `Complete sale · ${formatGhs(total)}` : "Complete sale"}
+              </button>
+            </div>
+          </>
+        )}
+      </aside>
+
+      {picker ? (
+        <div
+          className="fixed inset-0 z-50 flex items-end justify-center bg-black/40 p-0 sm:items-center sm:p-6"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="till-picker-title"
+          onClick={() => setPicker(null)}
+        >
+          <div className="admin-panel max-h-[80dvh] w-full max-w-lg overflow-y-auto p-4" onClick={(event) => event.stopPropagation()}>
+            <div className="flex items-start justify-between gap-3">
+              <h2 id="till-picker-title" className="text-lg leading-tight">
+                {picker.name}
+              </h2>
+              <button
+                type="button"
+                onClick={() => setPicker(null)}
+                className="inline-flex size-10 items-center justify-center text-muted hover:text-foreground"
+                aria-label="Close"
+              >
+                <X className="size-5" aria-hidden />
+              </button>
+            </div>
+            <p className="mt-1 text-sm text-muted">Pick a colour.</p>
+            <ul className="mt-3 grid grid-cols-2 gap-2">
+              {picker.variants.map((variant) => (
+                <li key={variant.id}>
+                  <button
+                    type="button"
+                    disabled={variant.available === 0}
+                    onClick={() => {
+                      add(picker, variant.id);
+                      setPicker(null);
+                    }}
+                    className={cn(
+                      "flex min-h-16 w-full flex-col justify-center border border-border px-3 py-2 text-left",
+                      variant.available === 0 ? "cursor-not-allowed opacity-50" : "hover:border-accent/50",
+                    )}
+                  >
+                    <span className="text-sm">{variant.name}</span>
+                    <span className="text-xs text-muted">
+                      {formatGhs(variant.priceOverride ?? priceOf(picker))} ·{" "}
+                      {variant.available === 0 ? "sold out" : `${variant.available} left`}
+                    </span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </div>
+        </div>
+      ) : null}
+    </div>
+  );
+}
