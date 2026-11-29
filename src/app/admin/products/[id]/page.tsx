@@ -13,20 +13,23 @@ import { requirePermission } from "@/server/auth/authorize";
 import { listCategories, getProductById } from "@/server/catalog/queries";
 import { adminButton, AdminGlance, AdminPageHeader, AdminSection, BackLink, StatusPill } from "@/components/admin/ui";
 import { listProductReviewsForAdmin } from "@/server/reviews/service";
+import { getWholesaleSettings } from "@/server/wholesale/tiers";
+import { WholesaleTiersForm } from "@/components/admin/wholesale-tiers-form";
 
 export default async function EditProductPage({
   params,
   searchParams,
 }: {
   params: Promise<{ id: string }>;
-  searchParams: Promise<{ error?: string }>;
+  searchParams: Promise<{ error?: string; wholesaleError?: string; wholesaleSaved?: string }>;
 }) {
   await requirePermission("products.write");
-  const [{ id }, { error }] = await Promise.all([params, searchParams]);
-  const [product, categories, reviews] = await Promise.all([
+  const [{ id }, { error, wholesaleError, wholesaleSaved }] = await Promise.all([params, searchParams]);
+  const [product, categories, reviews, wholesale] = await Promise.all([
     getProductById(id),
     listCategories(false),
     listProductReviewsForAdmin(id).catch(() => []),
+    getWholesaleSettings(id),
   ]);
   if (!product) notFound();
   return (
@@ -109,6 +112,9 @@ export default async function EditProductPage({
         )}
       </AdminSection>
       <ProductForm categories={categories} product={product} error={error} />
+      {wholesale ? (
+        <WholesaleTiersForm settings={wholesale} error={wholesaleError} saved={wholesaleSaved === "1"} />
+      ) : null}
       <AdminSection
         className="mt-8 max-w-3xl"
         title="Reviews"
