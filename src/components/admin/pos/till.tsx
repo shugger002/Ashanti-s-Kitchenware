@@ -30,6 +30,7 @@ import {
 import { priceBasket, PricingError, type BasketLine, type PricedBasket } from "@/lib/wholesale-pricing";
 import { formatGhs } from "@/lib/money";
 import { buttonClass } from "@/components/ui/button";
+import { TillReceiptActions } from "@/components/admin/pos/receipt-actions";
 import { cn } from "@/lib/utils";
 
 const METHOD_LABEL: Record<TillMethod, string> = {
@@ -59,9 +60,12 @@ export function Till({
   products,
   cashierName,
   customers,
+  appUrl,
 }: {
   products: TillProduct[];
   cashierName: string;
+  /** Public site address used in receipt links sent to customers. */
+  appUrl: string;
   /** Wholesale customers; leave out when this person cannot make wholesale sales. */
   customers?: TillCustomer[];
 }) {
@@ -410,7 +414,23 @@ export function Till({
           </div>
         ) : null}
         {wholesale && wholesaleSale ? (
-          <WholesaleDone sale={wholesaleSale} onNewSale={startNewSale} />
+          <WholesaleDone
+            sale={wholesaleSale}
+            onNewSale={startNewSale}
+            receipt={
+              <TillReceiptActions
+                orderId={wholesaleSale.orderId}
+                token={wholesaleSale.receiptToken}
+                appUrl={appUrl}
+                kind="invoice"
+                number={wholesaleSale.invoiceNumber}
+                total={wholesaleSale.total}
+                balance={wholesaleSale.onAccount}
+                dueDate={wholesaleSale.dueDate}
+                phone={customer?.phone}
+              />
+            }
+          />
         ) : !wholesale && sale ? (
           <div className="flex flex-col gap-4 p-5" role="status">
             <p className="text-[11px] uppercase tracking-[0.16em] text-muted">Sale complete</p>
@@ -443,6 +463,15 @@ export function Till({
               >
                 New sale
               </button>
+              <TillReceiptActions
+                orderId={sale.orderId}
+                token={sale.receiptToken}
+                appUrl={appUrl}
+                kind="receipt"
+                number={sale.publicRef}
+                total={sale.total}
+                phone={customerPhone}
+              />
               <Link href={`/admin/orders/${sale.orderId}`} className={buttonClass("secondary", "h-12 min-h-12 w-full")}>
                 Open the order
               </Link>

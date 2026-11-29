@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { requirePermission } from "@/server/auth/authorize";
 import { hasPermission } from "@/server/auth/types";
+import { getAppUrl } from "@/server/env";
 import { loadTillCatalog } from "@/server/pos/catalog";
 import { listWholesaleCustomers } from "@/server/wholesale/customers";
 import { Till } from "@/components/admin/pos/till";
@@ -31,7 +32,7 @@ export default async function TillPage() {
         <h1 className="text-[1.75rem] leading-tight">Till</h1>
         <p className="text-sm text-muted">Stock comes off the shelf as soon as a sale is complete.</p>
       </div>
-      <Till products={products} cashierName={user.fullName} customers={customers} />
+      <Till products={products} cashierName={user.fullName} customers={customers} appUrl={getAppUrl()} />
     </div>
   );
 }

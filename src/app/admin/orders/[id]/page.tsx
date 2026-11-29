@@ -132,6 +132,9 @@ export default async function AdminOrderDetailPage({
             <StatusPill value={status} tone={orderTone(status)} />
             <StatusPill value={paymentStatus} tone={paymentTone(paymentStatus)} label={paymentLabel(paymentStatus)} />
             <PrintTicketButton />
+            <Link href={`/admin/orders/${id}/receipt`} className={buttonClass("secondary", "h-12 min-h-12 w-full sm:w-auto")}>
+              {text(order.invoice_number) ? "Invoice" : "Receipt"}
+            </Link>
           </span>
         }
       />

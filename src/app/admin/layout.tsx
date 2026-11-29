@@ -14,9 +14,14 @@ export const metadata: Metadata = {
 };
 
 const PUBLIC_DESK = new Set(["/admin/login", "/admin/forgot-password", "/admin/reset-password"]);
+const PRINT_PAGE = /^\/admin\/orders\/[^/]+\/receipt$/;
 
 export default async function AdminLayout({ children }: { children: React.ReactNode }) {
   const pathname = (await headers()).get("x-pathname") ?? "";
+  if (PRINT_PAGE.test(pathname)) {
+    await requireUser();
+    return <div className="admin-desk">{children}</div>;
+  }
   if (!PUBLIC_DESK.has(pathname)) {
     const user = await requireUser();
     return (

@@ -287,7 +287,15 @@ export function WholesalePayment({
   );
 }
 
-export function WholesaleDone({ sale, onNewSale }: { sale: WholesaleSale; onNewSale: () => void }) {
+export function WholesaleDone({
+  sale,
+  onNewSale,
+  receipt,
+}: {
+  sale: WholesaleSale;
+  onNewSale: () => void;
+  receipt?: React.ReactNode;
+}) {
   return (
     <div className="flex flex-col gap-4 p-5" role="status">
       <p className="text-[11px] uppercase tracking-[0.16em] text-muted">Invoice {sale.invoiceNumber}</p>
@@ -322,6 +330,7 @@ export function WholesaleDone({ sale, onNewSale }: { sale: WholesaleSale; onNewS
         <button type="button" onClick={onNewSale} className={buttonClass("primary", "h-14 min-h-14 w-full text-base")} autoFocus>
           New sale
         </button>
+        {receipt}
         <Link href={`/admin/orders/${sale.orderId}`} className={buttonClass("secondary", "h-12 min-h-12 w-full")}>
           Open the invoice
         </Link>

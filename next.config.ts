@@ -72,6 +72,14 @@ const nextConfig: NextConfig = {
         headers: [...securityHeaders, { key: "Cache-Control", value: "private, no-store" }],
       },
       { source: "/:path*", headers: securityHeaders },
+      {
+        source: "/receipt/:path*",
+        headers: [
+          { key: "Cache-Control", value: "private, no-store" },
+          { key: "Referrer-Policy", value: "no-referrer" },
+          { key: "X-Robots-Tag", value: "noindex, nofollow" },
+        ],
+      },
     ];
   },
   async rewrites() {
