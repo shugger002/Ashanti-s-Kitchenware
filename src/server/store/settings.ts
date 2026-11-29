@@ -133,11 +133,20 @@ async function readStorefrontConfig(): Promise<StorefrontConfig> {
   return { contact: liveContact, hero: liveHero, announcement: liveAnnouncement, social: liveSocial, fulfillment };
 }
 
+function outsideNextCache(error: unknown) {
+  return error instanceof Error && error.message.includes("incrementalCache");
+}
+
 export async function getStorefrontConfig(): Promise<StorefrontConfig> {
-  return unstable_cache(readStorefrontConfig, ["storefront-config"], {
-    revalidate: 60,
-    tags: ["storefront"],
-  })();
+  try {
+    return await unstable_cache(readStorefrontConfig, ["storefront-config"], {
+      revalidate: 60,
+      tags: ["storefront"],
+    })();
+  } catch (error) {
+    if (!outsideNextCache(error)) throw error;
+    return readStorefrontConfig();
+  }
 }
 
 export async function updateSetting(key: string, value: unknown): Promise<void> {
