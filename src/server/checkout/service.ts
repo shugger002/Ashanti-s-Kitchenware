@@ -369,7 +369,7 @@ export async function markOrderPaid(input: {
       if (!(await tryReserveAgain(db, row.id))) {
         await markPayments();
         await db.query(
-          sql`UPDATE orders SET payment_status = 'paid', status = 'cancelled', updated_at = now() WHERE id = ${row.id}`,
+          sql`UPDATE orders SET payment_status = 'paid', status = 'cancelled', amount_paid = total, updated_at = now() WHERE id = ${row.id}`,
         );
         await db.query(sql`
           INSERT INTO order_status_history (order_id, from_status, to_status, note)
@@ -386,7 +386,7 @@ export async function markOrderPaid(input: {
       }
     }
 
-    await db.query(sql`UPDATE orders SET payment_status = 'paid', status = 'paid', updated_at = now() WHERE id = ${row.id}`);
+    await db.query(sql`UPDATE orders SET payment_status = 'paid', status = 'paid', amount_paid = total, updated_at = now() WHERE id = ${row.id}`);
     await markPayments();
     await db.query(sql`
       INSERT INTO order_status_history (order_id, from_status, to_status, note)
@@ -426,7 +426,7 @@ export async function recordManualPayment(input: {
         throw new Error("Not enough stock left for this order. Restock it first, or refund the customer.");
       }
     }
-    await db.query(sql`UPDATE orders SET payment_status = 'paid', status = 'paid', updated_at = now() WHERE id = ${row.id}`);
+    await db.query(sql`UPDATE orders SET payment_status = 'paid', status = 'paid', amount_paid = total, updated_at = now() WHERE id = ${row.id}`);
     await db.query(sql`
       INSERT INTO payments (order_id, provider, provider_ref, amount, status)
        VALUES (${row.id}, 'manual', ${input.providerRef}, ${row.total}, 'successful')

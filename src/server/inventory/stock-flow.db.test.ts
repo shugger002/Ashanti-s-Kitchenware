@@ -123,6 +123,8 @@ test("a paid order takes stock off exactly once, even when payment is reported t
   await pay(order.ref, order.total, "another-event");
   assert.deepEqual(await stock(), { on_hand: 1, reserved: 0 });
   assert.equal(await saleMovements(order.orderId), 1);
+  const paid = await query<{ amount_paid: string }>(sql`SELECT amount_paid::text FROM orders WHERE id = ${order.orderId}`);
+  assert.equal(Number(paid.rows[0]?.amount_paid), order.total);
 });
 
 test("two shoppers racing for the last unit: only one gets it", async () => {
