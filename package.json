@@ -16,7 +16,7 @@
     "db:bootstrap": "tsx scripts/bootstrap-admin.ts",
     "db:seed-staff": "node --env-file=.env --import tsx scripts/seed-staff.ts",
     "db:seed-demo": "tsx scripts/migrate.ts",
-    "test:db": "node --env-file=.env --import tsx --test --test-concurrency=1 src/server/inventory/stock-flow.db.test.ts src/server/db/schema-pos.db.test.ts src/server/wholesale/tiers.db.test.ts src/server/wholesale/customers.db.test.ts src/server/pos/sale.db.test.ts src/server/pos/wholesale-sale.db.test.ts src/server/receipts/service.db.test.ts"
+    "test:db": "node --env-file=.env --import tsx --test --test-concurrency=1 src/server/inventory/stock-flow.db.test.ts src/server/db/schema-pos.db.test.ts src/server/wholesale/tiers.db.test.ts src/server/wholesale/customers.db.test.ts src/server/pos/sale.db.test.ts src/server/pos/wholesale-sale.db.test.ts src/server/receipts/service.db.test.ts src/server/pos/shifts.db.test.ts"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1149.0",

@@ -1,5 +1,5 @@
 import { parseMoney } from "@/lib/money";
-import type { BasketLine, PricingProduct } from "@/lib/wholesale-pricing";
+import type { BasketLine, PricedLine, PricingProduct } from "@/lib/wholesale-pricing";
 
 export type TillVariant = {
   id: string;
@@ -110,4 +110,68 @@ export function quickTenders(total: number): number[] {
     if (options.size >= 4) break;
   }
   return [...options].sort((a, b) => a - b);
+}
+
+export type PriceChange = { productId: string; variantId: string | null; unitPrice: number };
+
+export type AdjustedLine = PricedLine & { listUnitPrice: number; overridden: boolean };
+
+export type AdjustedBasket = {
+  lines: AdjustedLine[];
+  subtotal: number;
+  discount: number;
+  total: number;
+  /** True when a price was changed or a discount given, so a reason is needed. */
+  adjusted: boolean;
+  priceChanges: PriceChange[];
+};
+
+const cents = (value: number) => Math.round(value * 100);
+
+/**
+ * Applies a cashier's price changes and a basket discount to priced lines. The till and the
+ * server both use this, so the total the customer is shown is the total that gets saved.
+ */
+export function applyAdjustments(lines: PricedLine[], changes: PriceChange[] = [], discount = 0): AdjustedBasket {
+  const byKey = new Map(changes.map((change) => [lineKey(change), change]));
+  const applied: PriceChange[] = [];
+  const adjustedLines = lines.map((line) => {
+    const change = byKey.get(lineKey(line));
+    if (!change) return { ...line, listUnitPrice: line.unitPrice, overridden: false };
+    const unit = Number(change.unitPrice);
+    if (!Number.isFinite(unit) || unit < 0) throw new Error(`Enter a price of 0 or more for ${line.name}.`);
+    if (unit > 1_000_000) throw new Error(`Check the price for ${line.name}. It looks too large.`);
+    const unitPrice = cents(unit) / 100;
+    if (cents(unitPrice) === cents(line.unitPrice)) return { ...line, listUnitPrice: line.unitPrice, overridden: false };
+    applied.push({ productId: line.productId, variantId: line.variantId, unitPrice });
+    return {
+      ...line,
+      listUnitPrice: line.unitPrice,
+      unitPrice,
+      lineTotal: cents(unitPrice * line.quantity) / 100,
+      overridden: true,
+    };
+  });
+  const subtotal = adjustedLines.reduce((sum, line) => sum + cents(line.lineTotal), 0) / 100;
+  const off = Number(discount) || 0;
+  if (off < 0) throw new Error("A discount cannot be less than 0.");
+  if (cents(off) > cents(subtotal)) throw new Error("The discount is more than the basket.");
+  const discountAmount = cents(off) / 100;
+  return {
+    lines: adjustedLines,
+    subtotal,
+    discount: discountAmount,
+    total: (cents(subtotal) - cents(discountAmount)) / 100,
+    adjusted: applied.length > 0 || discountAmount > 0,
+    priceChanges: applied,
+  };
+}
+
+/** What a manager approves, in a form that can be compared exactly with what is sold. */
+export function adjustmentFingerprint(changes: PriceChange[], discount: number): string {
+  const prices = [...changes]
+    .map((change) => `${lineKey(change)}=${cents(change.unitPrice)}`)
+    .sort()
+    .join(",");
+  return `d=${cents(discount)};${prices}`;
 }

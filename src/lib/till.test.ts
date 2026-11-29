@@ -1,6 +1,16 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { availableFor, cashChange, findBySku, quickTenders, searchTill, tillPricingCatalog, type TillProduct } from "./till";
+import {
+  adjustmentFingerprint,
+  applyAdjustments,
+  availableFor,
+  cashChange,
+  findBySku,
+  quickTenders,
+  searchTill,
+  tillPricingCatalog,
+  type TillProduct,
+} from "./till";
 import { priceBasket } from "./wholesale-pricing";
 
 function product(overrides: Partial<TillProduct>): TillProduct {
@@ -82,4 +92,62 @@ test("cash change and quick amounts", () => {
   assert.deepEqual(quickTenders(87.5), [87.5, 90, 100, 200]);
   assert.deepEqual(quickTenders(100), [100, 200]);
   assert.deepEqual(quickTenders(0), []);
+});
+
+test("price changes and a discount give the total the customer pays", () => {
+  const line = (productId: string, unitPrice: number, quantity: number) => ({
+    productId,
+    variantId: null,
+    name: productId,
+    sku: productId,
+    quantity,
+    unitPrice,
+    retailUnitPrice: unitPrice,
+    unitCost: null,
+    pricingSource: "retail" as const,
+    tierId: null,
+    tierLabel: null,
+    lineTotal: unitPrice * quantity,
+    savings: 0,
+    belowWholesaleMinimum: false,
+    productQuantity: quantity,
+  });
+  const lines = [line("a", 100, 2), line("b", 45.5, 1)];
+  const plain = applyAdjustments(lines);
+  assert.equal(plain.total, 245.5);
+  assert.equal(plain.adjusted, false);
+
+  const sameAsList = applyAdjustments(lines, [{ productId: "a", variantId: null, unitPrice: 100 }]);
+  assert.equal(sameAsList.adjusted, false, "typing the list price is not a change");
+
+  const changed = applyAdjustments(lines, [{ productId: "a", variantId: null, unitPrice: 80 }], 5.5);
+  assert.equal(changed.subtotal, 205.5);
+  assert.equal(changed.discount, 5.5);
+  assert.equal(changed.total, 200);
+  assert.equal(changed.lines[0].overridden, true);
+  assert.equal(changed.lines[0].listUnitPrice, 100);
+  assert.deepEqual(changed.priceChanges, [{ productId: "a", variantId: null, unitPrice: 80 }]);
+
+  assert.throws(() => applyAdjustments(lines, [], 300), /more than the basket/);
+  assert.throws(() => applyAdjustments(lines, [{ productId: "a", variantId: null, unitPrice: -1 }]), /0 or more/);
+});
+
+test("an approval matches only the exact prices and discount it was given for", () => {
+  const a = adjustmentFingerprint(
+    [
+      { productId: "b", variantId: null, unitPrice: 10 },
+      { productId: "a", variantId: "v", unitPrice: 9.99 },
+    ],
+    5,
+  );
+  const sameInAnotherOrder = adjustmentFingerprint(
+    [
+      { productId: "a", variantId: "v", unitPrice: 9.99 },
+      { productId: "b", variantId: null, unitPrice: 10 },
+    ],
+    5,
+  );
+  assert.equal(a, sameInAnotherOrder);
+  assert.notEqual(a, adjustmentFingerprint([{ productId: "b", variantId: null, unitPrice: 10 }], 5));
+  assert.notEqual(adjustmentFingerprint([], 5), adjustmentFingerprint([], 6));
 });

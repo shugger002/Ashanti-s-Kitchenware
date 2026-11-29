@@ -6,6 +6,7 @@ import { sql } from "@/server/db/sql";
 import { createTillSale, TillError, type TillSaleInput } from "@/server/pos/sale";
 import { loadTillCatalog } from "@/server/pos/catalog";
 import { transitionOrder } from "@/server/orders/service";
+import { dropTestShift, ensureTestShift } from "@/server/pos/test-shift";
 
 const databaseUrl = process.env.DATABASE_URL ?? "";
 if (!["127.0.0.1", "localhost"].includes(databaseUrl ? new URL(databaseUrl).hostname : "")) {
@@ -14,6 +15,7 @@ if (!["127.0.0.1", "localhost"].includes(databaseUrl ? new URL(databaseUrl).host
 
 const tag = `till-${Date.now()}`;
 let staffId = "";
+let shift: { id: string; created: boolean } | null = null;
 const productIds: string[] = [];
 
 async function newProduct(opts: { price?: number; salePrice?: number | null; onHand?: number; reserved?: number } = {}) {
@@ -60,6 +62,7 @@ function sell(input: Partial<TillSaleInput> & Pick<TillSaleInput, "lines" | "exp
 
 before(async () => {
   staffId = (await query<{ id: string }>(sql`SELECT id FROM users ORDER BY created_at LIMIT 1`)).rows[0].id;
+  shift = await ensureTestShift(staffId);
 });
 
 after(async () => {
@@ -73,6 +76,7 @@ after(async () => {
     await query(sql`DELETE FROM orders WHERE id = ANY(${orders}::uuid[])`);
     await query(sql`DELETE FROM products WHERE id = ANY(${productIds}::uuid[])`);
   }
+  await dropTestShift(shift);
   await getPool().end();
 });
 

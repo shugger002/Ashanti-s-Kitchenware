@@ -12,6 +12,7 @@ import {
   updateCreditTerms,
 } from "@/server/wholesale/customers";
 import { transitionOrder } from "@/server/orders/service";
+import { dropTestShift, ensureTestShift } from "@/server/pos/test-shift";
 
 const databaseUrl = process.env.DATABASE_URL ?? "";
 if (!["127.0.0.1", "localhost"].includes(databaseUrl ? new URL(databaseUrl).hostname : "")) {
@@ -20,6 +21,7 @@ if (!["127.0.0.1", "localhost"].includes(databaseUrl ? new URL(databaseUrl).host
 
 const tag = `wsale-${Date.now()}`;
 let staffId = "";
+let shift: { id: string; created: boolean } | null = null;
 const productIds: string[] = [];
 const customerIds: string[] = [];
 let seq = 0;
@@ -66,6 +68,7 @@ function sell(input: Partial<WholesaleSaleInput> & Pick<WholesaleSaleInput, "cus
 
 before(async () => {
   staffId = (await query<{ id: string }>(sql`SELECT id FROM users ORDER BY created_at LIMIT 1`)).rows[0].id;
+  shift = await ensureTestShift(staffId);
 });
 
 after(async () => {
@@ -79,6 +82,7 @@ after(async () => {
     await query(sql`DELETE FROM wholesale_customers WHERE id = ANY(${customerIds}::uuid[])`);
   }
   if (productIds.length > 0) await query(sql`DELETE FROM products WHERE id = ANY(${productIds}::uuid[])`);
+  await dropTestShift(shift);
   await getPool().end();
 });
 

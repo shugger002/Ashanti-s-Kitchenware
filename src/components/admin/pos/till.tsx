@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useMemo, useRef, useState, useTransition } from "react";
-import { Minus, Plus, ScanLine, Search, Trash2, X } from "lucide-react";
+import { Minus, Pencil, Plus, ScanLine, Search, ShieldCheck, Trash2, X } from "lucide-react";
 import { completeTillSaleAction, completeWholesaleSaleAction } from "@/app/admin/pos/actions";
 import type { TillSale } from "@/server/pos/sale";
 import type { WholesaleSale } from "@/server/pos/wholesale-sale";
@@ -14,8 +14,13 @@ import {
   wholesalePlan,
   type WholesalePaymentState,
 } from "@/components/admin/pos/wholesale-panel";
+import { ApprovalDialog } from "@/components/admin/pos/approval-dialog";
 import {
+  type AdjustedBasket,
+  type PriceChange,
   type TillCustomer,
+  adjustmentFingerprint,
+  applyAdjustments,
   availableFor,
   cashChange,
   findBySku,
@@ -61,6 +66,7 @@ export function Till({
   cashierName,
   customers,
   appUrl,
+  canApprove = false,
 }: {
   products: TillProduct[];
   cashierName: string;
@@ -68,6 +74,8 @@ export function Till({
   appUrl: string;
   /** Wholesale customers; leave out when this person cannot make wholesale sales. */
   customers?: TillCustomer[];
+  /** Owners and managers change prices and give discounts without asking anyone. */
+  canApprove?: boolean;
 }) {
   const router = useRouter();
   const [mode, setMode] = useState<"retail" | "wholesale">("retail");
@@ -90,6 +98,14 @@ export function Till({
   const [sale, setSale] = useState<TillSale | null>(null);
   const [saleKey, setSaleKey] = useState(newKey);
   const [pending, startTransition] = useTransition();
+  const [priceChanges, setPriceChanges] = useState<Record<string, PriceChange>>({});
+  const [editingPrice, setEditingPrice] = useState<string | null>(null);
+  const [priceDraft, setPriceDraft] = useState("");
+  const [adjustOpen, setAdjustOpen] = useState(false);
+  const [discountText, setDiscountText] = useState("");
+  const [adjustReason, setAdjustReason] = useState("");
+  const [approval, setApproval] = useState<{ id: string; name: string; fingerprint: string } | null>(null);
+  const [approvalOpen, setApprovalOpen] = useState(false);
 
   const byId = useMemo(() => new Map(products.map((product) => [product.productId, product])), [products]);
   const catalog = useMemo(() => tillPricingCatalog(products), [products]);
@@ -116,7 +132,22 @@ export function Till({
 
   const wholesale = mode === "wholesale";
   const customer = customers?.find((c) => c.id === customerId) ?? null;
-  const total = priced.basket?.subtotal ?? 0;
+  const discountNumber = discountText.trim() ? Number(discountText) : 0;
+  const adjusted = useMemo((): { value: AdjustedBasket | null; problem: string } => {
+    if (wholesale || !priced.basket) return { value: null, problem: "" };
+    try {
+      return { value: applyAdjustments(priced.basket.lines, Object.values(priceChanges), discountNumber), problem: "" };
+    } catch (problem) {
+      return { value: null, problem: problem instanceof Error ? problem.message : "Check the price changes." };
+    }
+  }, [wholesale, priced.basket, priceChanges, discountNumber]);
+  const total = wholesale ? (priced.basket?.subtotal ?? 0) : (adjusted.value?.total ?? 0);
+  const isAdjusted = !wholesale && Boolean(adjusted.value?.adjusted);
+  const fingerprint = adjusted.value ? adjustmentFingerprint(adjusted.value.priceChanges, adjusted.value.discount) : "";
+  const reasonOk = adjustReason.trim().length >= 3;
+  const needsApproval = isAdjusted && !canApprove;
+  const approved = Boolean(approval && approval.fingerprint === fingerprint);
+  const adjustReady = !adjusted.problem && (!isAdjusted || (reasonOk && (!needsApproval || approved)));
   const tenderedNumber = tendered.trim() ? Number(tendered) : Number.NaN;
   const change = method === "cash" ? cashChange(total, tenderedNumber) : 0;
   const overStock = basket.filter((line) => {
@@ -126,9 +157,7 @@ export function Till({
   const plan = wholesalePlan(customer, total, wholesalePayment);
   const paymentReady = wholesale
     ? Boolean(customer) && customer?.status !== "blocked" && !plan.paymentProblem && plan.problems.length === 0
-    : method === "cash"
-      ? change != null
-      : reference.trim().length >= 4;
+    : adjustReady && (method === "cash" ? change != null : reference.trim().length >= 4);
   const canComplete = Boolean(priced.basket) && overStock.length === 0 && paymentReady && !pending;
   function switchMode(next: "retail" | "wholesale") {
     if (next === mode) return;
@@ -204,8 +233,33 @@ export function Till({
     setCustomerOpen(false);
     setMethod("cash");
     setWholesalePayment(EMPTY_WHOLESALE_PAYMENT);
+    setPriceChanges({});
+    setEditingPrice(null);
+    setAdjustOpen(false);
+    setDiscountText("");
+    setAdjustReason("");
+    setApproval(null);
     setError("");
     setNotice("");
+  }
+
+  function savePrice(key: string, line: { productId: string; variantId: string | null }) {
+    const value = Number(priceDraft);
+    if (!priceDraft.trim() || !Number.isFinite(value) || value < 0) {
+      setNotice("Enter a price of 0 or more.");
+      return;
+    }
+    setPriceChanges({ ...priceChanges, [key]: { productId: line.productId, variantId: line.variantId, unitPrice: value } });
+    setEditingPrice(null);
+    setAdjustOpen(true);
+    setNotice("");
+  }
+
+  function resetPrice(key: string) {
+    const next = { ...priceChanges };
+    delete next[key];
+    setPriceChanges(next);
+    setEditingPrice(null);
   }
 
   function startNewSale() {
@@ -255,6 +309,10 @@ export function Till({
         customerPhone,
         idempotencyKey: saleKey,
         expectedTotal: total,
+        priceChanges: adjusted.value?.priceChanges ?? [],
+        discount: adjusted.value?.discount ?? 0,
+        adjustReason: isAdjusted ? adjustReason : null,
+        approvalId: needsApproval && approved ? approval?.id : null,
       });
       if (result.ok) {
         setSale(result.sale);
@@ -511,6 +569,7 @@ export function Till({
                     const key = lineKey(line);
                     const product = byId.get(line.productId);
                     const pricedLine = priced.basket?.lines.find((p) => lineKey(p) === key);
+                    const shownLine = wholesale ? pricedLine : adjusted.value?.lines.find((p) => lineKey(p) === key);
                     const stock = product ? availableFor(product, line.variantId) : 0;
                     const short = line.quantity > stock;
                     return (
@@ -520,7 +579,7 @@ export function Till({
                             {pricedLine?.name ?? product?.name ?? "No longer for sale"}
                           </p>
                           <p className="shrink-0 text-sm font-medium tabular-nums">
-                            {pricedLine ? formatGhs(pricedLine.lineTotal) : "—"}
+                            {shownLine ? formatGhs(shownLine.lineTotal) : pricedLine ? formatGhs(pricedLine.lineTotal) : "—"}
                           </p>
                         </div>
                         <div className="mt-2 flex items-center justify-between gap-3">
@@ -559,10 +618,69 @@ export function Till({
                               <Plus className="size-4" aria-hidden />
                             </button>
                           </div>
-                          <p className="text-xs text-muted tabular-nums">
-                            {pricedLine ? `${formatGhs(pricedLine.unitPrice)} each` : ""}
-                          </p>
+                          {wholesale ? (
+                            <p className="text-xs text-muted tabular-nums">
+                              {pricedLine ? `${formatGhs(pricedLine.unitPrice)} each` : ""}
+                            </p>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingPrice(editingPrice === key ? null : key);
+                                setPriceDraft(String(shownLine?.unitPrice ?? pricedLine?.unitPrice ?? ""));
+                              }}
+                              className="inline-flex min-h-11 items-center gap-1 text-xs text-muted tabular-nums hover:text-accent"
+                              aria-label="Change the price"
+                            >
+                              {shownLine ? `${formatGhs(shownLine.unitPrice)} each` : ""}
+                              <Pencil className="size-3.5" aria-hidden />
+                            </button>
+                          )}
                         </div>
+                        {!wholesale && priceChanges[key] && pricedLine ? (
+                          <p className="mt-1 text-xs text-accent">
+                            Price changed from {formatGhs(pricedLine.unitPrice)} each
+                          </p>
+                        ) : null}
+                        {!wholesale && editingPrice === key && pricedLine ? (
+                          <div className="mt-2 flex items-end gap-2">
+                            <label className="block flex-1 text-xs">
+                              New price each (GH₵)
+                              <input
+                                type="number"
+                                inputMode="decimal"
+                                step="0.01"
+                                min="0"
+                                value={priceDraft}
+                                onChange={(event) => setPriceDraft(event.target.value)}
+                                onKeyDown={(event) => {
+                                  if (event.key === "Enter") {
+                                    event.preventDefault();
+                                    savePrice(key, line);
+                                  }
+                                }}
+                                autoFocus
+                                className="input mt-1 h-11 min-h-11 tabular-nums"
+                              />
+                            </label>
+                            <button
+                              type="button"
+                              onClick={() => savePrice(key, line)}
+                              className={buttonClass("secondary", "h-11 min-h-11 px-3 text-sm")}
+                            >
+                              Set
+                            </button>
+                            {priceChanges[key] ? (
+                              <button
+                                type="button"
+                                onClick={() => resetPrice(key)}
+                                className={buttonClass("ghost", "h-11 min-h-11 px-3 text-sm")}
+                              >
+                                Undo
+                              </button>
+                            ) : null}
+                          </div>
+                        ) : null}
                         {wholesale && pricedLine?.tierLabel ? (
                           <p className="mt-1 text-xs text-muted">
                             Wholesale {pricedLine.tierLabel}
@@ -589,6 +707,12 @@ export function Till({
 
             <div className="border-t border-border p-4">
               {priced.problem ? <p className="mb-3 text-sm text-accent">{priced.problem}</p> : null}
+              {!wholesale && adjusted.value && adjusted.value.discount > 0 ? (
+                <div className="mb-1 flex items-baseline justify-between text-sm text-muted">
+                  <span>Discount on {formatGhs(adjusted.value.subtotal)}</span>
+                  <span className="tabular-nums">−{formatGhs(adjusted.value.discount)}</span>
+                </div>
+              ) : null}
               <div className="flex items-baseline justify-between">
                 <span className="text-sm text-muted">Total</span>
                 <span className="font-serif text-3xl tabular-nums">{formatGhs(total)}</span>
@@ -614,6 +738,65 @@ export function Till({
                 )
               ) : (
                 <>
+                  {basket.length > 0 ? (
+                    <div className="mt-3 border border-border p-3">
+                      {adjustOpen || isAdjusted ? (
+                        <div className="space-y-2">
+                          <label className="block text-sm">
+                            Discount off the basket (GH₵)
+                            <input
+                              type="number"
+                              inputMode="decimal"
+                              step="0.01"
+                              min="0"
+                              value={discountText}
+                              onChange={(event) => setDiscountText(event.target.value)}
+                              className="input mt-1 h-11 min-h-11 tabular-nums"
+                            />
+                          </label>
+                          {isAdjusted ? (
+                            <label className="block text-sm">
+                              Why the price changed
+                              <input
+                                value={adjustReason}
+                                onChange={(event) => setAdjustReason(event.target.value)}
+                                maxLength={300}
+                                placeholder="For example, scratched box"
+                                className="input mt-1 h-11 min-h-11"
+                              />
+                            </label>
+                          ) : null}
+                          {adjusted.problem ? <p className="text-sm text-accent">{adjusted.problem}</p> : null}
+                          {needsApproval ? (
+                            approved ? (
+                              <p className="flex items-center gap-1.5 text-sm text-emerald-700">
+                                <ShieldCheck className="size-4" aria-hidden />
+                                Approved by {approval?.name}
+                              </p>
+                            ) : (
+                              <button
+                                type="button"
+                                disabled={!reasonOk || Boolean(adjusted.problem)}
+                                onClick={() => setApprovalOpen(true)}
+                                className={buttonClass("secondary", "h-11 min-h-11 w-full disabled:opacity-50")}
+                              >
+                                {approval ? "Changed since approval. Ask the manager again" : "Get manager approval"}
+                              </button>
+                            )
+                          ) : null}
+                          {!isAdjusted ? (
+                            <button type="button" onClick={() => setAdjustOpen(false)} className="text-sm text-muted hover:text-accent">
+                              No discount
+                            </button>
+                          ) : null}
+                        </div>
+                      ) : (
+                        <button type="button" onClick={() => setAdjustOpen(true)} className="text-sm text-muted hover:text-accent">
+                          Give a discount
+                        </button>
+                      )}
+                    </div>
+                  ) : null}
                   <div className="mt-4 grid grid-cols-3 gap-1" role="radiogroup" aria-label="How the customer pays">
                     {TILL_METHODS.map((option) => (
                       <button
@@ -753,6 +936,39 @@ export function Till({
           </>
         )}
       </aside>
+
+      {approvalOpen && adjusted.value ? (
+        <ApprovalDialog
+          kind={adjusted.value.priceChanges.length > 0 ? "price_override" : "discount"}
+          title={adjusted.value.priceChanges.length > 0 ? "Approve a price change" : "Approve a discount"}
+          details={
+            <ul className="space-y-1">
+              {adjusted.value.lines
+                .filter((line) => line.overridden)
+                .map((line) => (
+                  <li key={lineKey(line)}>
+                    {line.name}: {formatGhs(line.listUnitPrice)} → {formatGhs(line.unitPrice)} each
+                  </li>
+                ))}
+              {adjusted.value.discount > 0 ? <li>Discount {formatGhs(adjusted.value.discount)}</li> : null}
+              <li className="font-medium">New total {formatGhs(adjusted.value.total)}</li>
+            </ul>
+          }
+          metadata={{
+            fingerprint,
+            discount: adjusted.value.discount,
+            total: adjusted.value.total,
+            listTotal: priced.basket?.subtotal ?? 0,
+          }}
+          initialReason={adjustReason}
+          onApproved={(grant) => {
+            setApproval({ id: grant.approvalId, name: grant.approverName, fingerprint });
+            setAdjustReason(grant.reason);
+            setApprovalOpen(false);
+          }}
+          onClose={() => setApprovalOpen(false)}
+        />
+      ) : null}
 
       {picker ? (
         <div

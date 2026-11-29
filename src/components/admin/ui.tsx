@@ -175,6 +175,7 @@ export function staffJobLabel(role: string) {
     store_admin: "Shop desk",
     inventory_manager: "Stock",
     order_manager: "Orders",
+    cashier: "Till",
     developer: "Developer",
   };
   return labels[role] ?? role.replaceAll("_", " ");
@@ -204,6 +205,13 @@ export function deskActionLabel(action: string) {
     "pos.sale": "Sold at the till",
     "pos.wholesale_sale": "Wholesale sale at the till",
     "order.receipt_link": "Made a receipt link",
+    "pos.approval": "Approved at the till",
+    "pos.void": "Voided a till sale",
+    "shift.open": "Opened the till",
+    "shift.close": "Closed the till",
+    "shift.pay_in": "Put cash in the drawer",
+    "shift.pay_out": "Paid cash out of the drawer",
+    "shift.drop": "Took cash to the safe",
     "wholesale.customer_create": "Added a wholesale customer",
     "wholesale.customer_update": "Edited a wholesale customer",
     "wholesale.credit_terms": "Changed credit terms",

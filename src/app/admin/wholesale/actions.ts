@@ -3,6 +3,7 @@
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { requirePermission } from "@/server/auth/authorize";
+import { getOpenShift } from "@/server/pos/shifts";
 import {
   createWholesaleCustomer,
   recordCustomerPayment,
@@ -119,6 +120,7 @@ export async function recordPaymentAction(formData: FormData) {
         note: text(formData, "note"),
         idempotencyKey: text(formData, "idempotencyKey"),
         allocations,
+        shiftId: (await getOpenShift(user.id))?.id ?? null,
       },
       user.id,
     );

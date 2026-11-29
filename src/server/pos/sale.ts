@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { parseMoney } from "@/lib/money";
-import { cashChange, TILL_METHODS, type TillMethod } from "@/lib/till";
+import { adjustmentFingerprint, applyAdjustments, cashChange, TILL_METHODS, type PriceChange, type TillMethod } from "@/lib/till";
 import { normalizeGhanaPhone } from "@/lib/wholesale-credit";
 import { PricingError, type BasketLine } from "@/lib/wholesale-pricing";
 import { isUuid } from "@/lib/utils";
@@ -10,6 +10,8 @@ import { writeAuditLog } from "@/server/auth/audit";
 import { publicRef } from "@/server/checkout/service";
 import { sellOrderLines, StockShortError } from "@/server/inventory/service";
 import { quoteBasket } from "@/server/wholesale/pricing";
+import { ApprovalError, consumeApproval } from "@/server/pos/approvals";
+import { requireOpenShift, ShiftError } from "@/server/pos/shifts";
 
 export class TillError extends Error {}
 
@@ -23,6 +25,11 @@ export type TillSaleInput = {
   idempotencyKey: string;
   /** Total the cashier saw. The sale is refused if the server price differs. */
   expectedTotal: number;
+  priceChanges?: PriceChange[];
+  discount?: number;
+  adjustReason?: string | null;
+  /** A manager's approval for the price changes and discount, when the seller cannot approve them. */
+  approvalId?: string | null;
 };
 
 export type TillSale = {
@@ -96,7 +103,11 @@ async function existingSale(db: Db, key: string): Promise<TillSale | null> {
  * payment recorded as taken by the cashier. Card and mobile money are not checked with a
  * provider here, so the cashier enters the approval or transaction ID they were shown.
  */
-export async function createTillSale(input: TillSaleInput, actorUserId: string): Promise<TillSale> {
+export async function createTillSale(
+  input: TillSaleInput,
+  actorUserId: string,
+  options: { canApprove: boolean } = { canApprove: false },
+): Promise<TillSale> {
   const key = String(input.idempotencyKey ?? "").trim();
   if (key.length < 8 || key.length > 100) throw new TillError("Start a new sale and try again.");
   if (!(TILL_METHODS as readonly string[]).includes(input.method)) throw new TillError("Pick how the customer paid.");
@@ -120,8 +131,15 @@ export async function createTillSale(input: TillSaleInput, actorUserId: string):
       const prior = await existingSale(db, key);
       if (prior) return prior;
 
+      const shiftId = await requireOpenShift(db, actorUserId);
       const priced = await quoteBasket("retail", lines, db);
-      const total = priced.subtotal;
+      let adjusted;
+      try {
+        adjusted = applyAdjustments(priced.lines, input.priceChanges ?? [], input.discount ?? 0);
+      } catch (error) {
+        throw new TillError((error as Error).message);
+      }
+      const total = adjusted.total;
       if (Math.round(total * 100) !== Math.round(Number(input.expectedTotal) * 100)) {
         throw new TillError(`Prices changed while you were selling. The total is now GH₵${total.toFixed(2)}. Check it with the customer.`);
       }
@@ -138,20 +156,41 @@ export async function createTillSale(input: TillSaleInput, actorUserId: string):
       }
 
       const orderId = (await db.query<{ id: string }>(sql`SELECT gen_random_uuid() AS id`)).rows[0]!.id;
+      let approvalId: string | null = null;
+      const adjustReason = input.adjustReason?.trim().slice(0, 300) ?? "";
+      if (adjusted.adjusted) {
+        if (adjustReason.length < 3) throw new TillError("Say why the price was changed or the discount given.");
+        if (!options.canApprove) {
+          if (!input.approvalId) throw new ApprovalError("A manager has to approve price changes and discounts.");
+          const approval = await consumeApproval(db, {
+            approvalId: input.approvalId,
+            kind: adjusted.priceChanges.length > 0 ? "price_override" : "discount",
+            requestedBy: actorUserId,
+            entityType: "order",
+            entityId: orderId,
+          });
+          if (approval.metadata.fingerprint !== adjustmentFingerprint(adjusted.priceChanges, adjusted.discount)) {
+            throw new ApprovalError("The prices or discount are not what the manager approved. Ask them again.");
+          }
+          approvalId = approval.id;
+        }
+      }
       const ref = publicRef();
       const receiptToken = randomBytes(18).toString("base64url");
       await db.query(sql`
         INSERT INTO orders (id, public_ref, full_name, phone, delivery_method, status, payment_status, subtotal,
-                            shipping_amount, total, idempotency_key, channel, cashier_user_id, amount_paid, receipt_token)
-        VALUES (${orderId}, ${ref}, ${customerName}, ${customerPhone}, 'collection', 'collected', 'paid', ${total},
-                0, ${total}, ${key}, 'pos_retail', ${actorUserId}, ${total}, ${receiptToken})
+                            discount_amount, shipping_amount, total, idempotency_key, channel, cashier_user_id,
+                            shift_id, amount_paid, receipt_token)
+        VALUES (${orderId}, ${ref}, ${customerName}, ${customerPhone}, 'collection', 'collected', 'paid', ${adjusted.subtotal},
+                ${adjusted.discount}, 0, ${total}, ${key}, 'pos_retail', ${actorUserId}, ${shiftId}, ${total}, ${receiptToken})
       `);
-      for (const line of priced.lines) {
+      for (const line of adjusted.lines) {
         await db.query(sql`
           INSERT INTO order_items (order_id, product_id, variant_id, product_name, sku, unit_price, quantity, line_total,
-                                   pricing_source, retail_unit_price, unit_cost)
+                                   pricing_source, retail_unit_price, unit_cost, approval_id)
           VALUES (${orderId}, ${line.productId}, ${line.variantId}, ${line.name}, ${line.sku}, ${line.unitPrice},
-                  ${line.quantity}, ${line.lineTotal}, ${line.pricingSource}, ${line.retailUnitPrice}, ${line.unitCost})
+                  ${line.quantity}, ${line.lineTotal}, ${line.overridden ? "override" : line.pricingSource},
+                  ${line.retailUnitPrice}, ${line.unitCost}, ${line.overridden ? approvalId : null})
         `);
       }
       try {
@@ -162,9 +201,9 @@ export async function createTillSale(input: TillSaleInput, actorUserId: string):
         throw new StockShortError(error.shortages.map((s) => ({ ...s, sku: nameFor(s.sku) })));
       }
       await db.query(sql`
-        INSERT INTO payments (order_id, provider, provider_ref, amount, status, method, recorded_by,
+        INSERT INTO payments (order_id, provider, provider_ref, amount, status, method, recorded_by, shift_id,
                               idempotency_key, amount_tendered, change_given, provider_verified)
-        VALUES (${orderId}, 'pos', ${reference}, ${total}, 'successful', ${method}, ${actorUserId},
+        VALUES (${orderId}, 'pos', ${reference}, ${total}, 'successful', ${method}, ${actorUserId}, ${shiftId},
                 ${`${key}:pay`}, ${amountTendered}, ${method === "cash" ? change : null}, FALSE)
       `);
       await db.query(sql`
@@ -177,7 +216,14 @@ export async function createTillSale(input: TillSaleInput, actorUserId: string):
           action: "pos.sale",
           entityType: "order",
           entityId: orderId,
-          metadata: { total, method, lines: priced.lines.length },
+          metadata: {
+            total,
+            method,
+            lines: priced.lines.length,
+            ...(adjusted.adjusted
+              ? { discount: adjusted.discount, priceChanges: adjusted.priceChanges, reason: adjustReason, approvalId }
+              : {}),
+          },
         },
         db,
       );
@@ -200,7 +246,9 @@ export async function createTillSale(input: TillSaleInput, actorUserId: string):
         .join(", ");
       throw new TillError(`Not enough stock: ${names}. Lower the quantity or remove it.`);
     }
-    if (error instanceof PricingError) throw new TillError(error.message);
+    if (error instanceof PricingError || error instanceof ShiftError || error instanceof ApprovalError) {
+      throw new TillError(error.message);
+    }
     if ((error as { code?: string }).code === "23505") {
       const prior = await withTransaction((db) => existingSale(db, key));
       if (prior) return prior;

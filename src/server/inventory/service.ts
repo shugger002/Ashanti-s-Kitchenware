@@ -398,7 +398,7 @@ export async function sellOrderLines(
 /** Puts back only what this order actually took off the shelf. */
 export async function restockPaidOrder(
   db: Db,
-  input: { orderId: string },
+  input: { orderId: string; reason?: string; actorUserId?: string | null },
 ): Promise<void> {
   const ledger = (await orderStockLedger(db, input.orderId)).filter((row) => row.sold > 0);
   await lockRows(db, ledger.map((row) => row.inventoryId));
@@ -406,9 +406,10 @@ export async function restockPaidOrder(
     await moveStock(db, {
       inventoryId: row.inventoryId,
       deltaOnHand: row.sold,
-      reason: "Refund restock",
+      reason: input.reason ?? "Refund restock",
       source: "restock",
       orderId: input.orderId,
+      actorUserId: input.actorUserId ?? null,
     });
   }
 }

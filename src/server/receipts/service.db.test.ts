@@ -7,6 +7,7 @@ import { createTillSale } from "@/server/pos/sale";
 import { createWholesaleSale } from "@/server/pos/wholesale-sale";
 import { createWholesaleCustomer, updateCreditTerms } from "@/server/wholesale/customers";
 import { ensureReceiptToken, getReceiptByToken, getReceiptForStaff } from "@/server/receipts/service";
+import { dropTestShift, ensureTestShift } from "@/server/pos/test-shift";
 
 const databaseUrl = process.env.DATABASE_URL ?? "";
 if (!["127.0.0.1", "localhost"].includes(databaseUrl ? new URL(databaseUrl).hostname : "")) {
@@ -15,12 +16,14 @@ if (!["127.0.0.1", "localhost"].includes(databaseUrl ? new URL(databaseUrl).host
 
 const tag = `rcpt-${Date.now()}`;
 let staffId = "";
+let shift: { id: string; created: boolean } | null = null;
 let productId = "";
 const orderIds: string[] = [];
 let customerId = "";
 
 before(async () => {
   staffId = (await query<{ id: string }>(sql`SELECT id FROM users ORDER BY created_at LIMIT 1`)).rows[0].id;
+  shift = await ensureTestShift(staffId);
   productId = (
     await query<{ id: string }>(sql`
       INSERT INTO products (name, slug, sku, price, is_active, cost_price, wholesale_enabled, wholesale_min_qty)
@@ -48,6 +51,7 @@ after(async () => {
   await query(sql`DELETE FROM orders WHERE id = ANY(${all}::uuid[])`);
   await query(sql`DELETE FROM wholesale_customers WHERE id = ${customerId}`);
   await query(sql`DELETE FROM products WHERE id = ${productId}`);
+  await dropTestShift(shift);
   await getPool().end();
 });
 

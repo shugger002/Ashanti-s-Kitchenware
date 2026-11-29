@@ -28,6 +28,8 @@ import {
   Warehouse,
   X,
   Contact,
+  Clock,
+  Wallet,
 } from "lucide-react";
 import { logoutAdmin } from "@/app/admin/logout/action";
 import { brand } from "@/config/brand";
@@ -51,7 +53,9 @@ const groups: { label: string; items: NavItem[] }[] = [
     items: [
       { href: "/admin", label: "Home", permission: "orders.read", icon: Home, exact: true },
       { href: "/admin", label: "Home", permission: "ops.write", icon: Home, exact: true },
-      { href: "/admin/pos", label: "Till", permission: "pos.sell", icon: Calculator },
+      { href: "/admin/pos", label: "Till", permission: "pos.sell", icon: Calculator, exact: true },
+      { href: "/admin/pos/shift", label: "This shift", permission: "pos.sell", icon: Wallet },
+      { href: "/admin/shifts", label: "Shifts", permission: "shifts.manage", icon: Clock },
       { href: "/admin/orders", label: "Orders", permission: "orders.read", icon: ClipboardList },
       { href: "/admin/pack", label: "Pack desk", permission: "orders.read", icon: Box },
       { href: "/admin/products", label: "Edit products", permission: "products.read", icon: Package },

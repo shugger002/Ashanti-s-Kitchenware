@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { redirect } from "next/navigation";
 import { requireUser } from "@/server/auth/authorize";
 import { dashboardMetrics, dashboardRange, type DeskRange } from "@/server/reporting/service";
 import { dashboardGrowth } from "@/server/reporting/growth";
@@ -50,6 +51,7 @@ export default async function AdminHomePage({
   let operations: Awaited<ReturnType<typeof getOperationsConfig>> | null = null;
   const user = await requireUser();
   if (!hasPermission(user.roles, "orders.read")) {
+    if (hasPermission(user.roles, "pos.sell") && !isDeveloper(user.roles)) redirect("/admin/pos");
     return <DeveloperHome user={user} />;
   }
   try {

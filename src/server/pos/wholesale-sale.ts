@@ -18,6 +18,7 @@ import { sellOrderLines, StockShortError } from "@/server/inventory/service";
 import { quoteBasket } from "@/server/wholesale/pricing";
 import { allocatePayment, applyUnappliedCredit, lockCustomerCredit } from "@/server/wholesale/customers";
 import { TillError } from "@/server/pos/sale";
+import { requireOpenShift, ShiftError } from "@/server/pos/shifts";
 
 export type WholesaleSaleInput = {
   customerId: string;
@@ -151,6 +152,7 @@ export async function createWholesaleSale(input: WholesaleSaleInput, actorUserId
       const prior = await existingSale(db, key);
       if (prior) return prior;
 
+      const shiftId = await requireOpenShift(db, actorUserId);
       const priced = await quoteBasket("wholesale", lines, db);
       const total = priced.subtotal;
       if (Math.round(total * 100) !== Math.round(Number(input.expectedTotal) * 100)) {
@@ -191,10 +193,10 @@ export async function createWholesaleSale(input: WholesaleSaleInput, actorUserId
       await db.query(sql`
         INSERT INTO orders (id, public_ref, full_name, phone, email, delivery_method, status, payment_status, subtotal,
                             shipping_amount, total, idempotency_key, channel, wholesale_customer_id, cashier_user_id,
-                            amount_paid, due_date, invoice_number, receipt_token)
+                            shift_id, amount_paid, due_date, invoice_number, receipt_token)
         VALUES (${orderId}, ${ref}, ${credit.customer.businessName}, ${customer.rows[0]?.phone ?? ""},
                 ${customer.rows[0]?.email ?? null}, 'collection', 'collected', 'unpaid', ${total}, 0, ${total}, ${key},
-                'pos_wholesale', ${input.customerId}, ${actorUserId}, 0, ${dueDate}, ${invoiceNumber}, ${receiptToken})
+                'pos_wholesale', ${input.customerId}, ${actorUserId}, ${shiftId}, 0, ${dueDate}, ${invoiceNumber}, ${receiptToken})
       `);
       for (const line of priced.lines) {
         await db.query(sql`
@@ -216,9 +218,9 @@ export async function createWholesaleSale(input: WholesaleSaleInput, actorUserId
       if (paidNow > 0 && method) {
         const payment = await db.query<{ id: string }>(sql`
           INSERT INTO payments (order_id, wholesale_customer_id, provider, provider_ref, amount, status, method,
-                                recorded_by, idempotency_key, amount_tendered, change_given, provider_verified)
+                                recorded_by, shift_id, idempotency_key, amount_tendered, change_given, provider_verified)
           VALUES (${orderId}, ${input.customerId}, 'pos', ${reference}, ${paidNow}, 'successful', ${method},
-                  ${actorUserId}, ${`${key}:pay`}, ${amountTendered}, ${method === "cash" ? change : null}, FALSE)
+                  ${actorUserId}, ${shiftId}, ${`${key}:pay`}, ${amountTendered}, ${method === "cash" ? change : null}, FALSE)
           RETURNING id
         `);
         await db.query(sql`SELECT id FROM orders WHERE id = ${orderId} FOR UPDATE`);
@@ -269,7 +271,7 @@ export async function createWholesaleSale(input: WholesaleSaleInput, actorUserId
         .join(", ");
       throw new TillError(`Not enough stock: ${names}. Lower the quantity or remove it.`);
     }
-    if (error instanceof PricingError) throw new TillError(error.message);
+    if (error instanceof PricingError || error instanceof ShiftError) throw new TillError(error.message);
     if ((error as { code?: string }).code === "23505") {
       const prior = await withTransaction((db) => existingSale(db, key));
       if (prior) return prior;

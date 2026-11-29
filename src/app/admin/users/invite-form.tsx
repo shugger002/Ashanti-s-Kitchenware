@@ -27,6 +27,7 @@ export function InviteStaffForm({ error }: { error?: string }) {
           <option value="store_admin">Runs the shop desk</option>
           <option value="inventory_manager">Looks after stock</option>
           <option value="order_manager">Looks after orders</option>
+          <option value="cashier">Works the till</option>
           <option value="super_admin">Store owner (full access)</option>
         </select>
       </label>
