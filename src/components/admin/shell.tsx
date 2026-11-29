@@ -298,6 +298,9 @@ export function AdminShell({ user: rawUser, children }: { user: AdminUser; child
                   View store
                 </Link>
                 <AddToScreen className="inline-flex min-h-11 items-center text-white/80 hover:text-white" />
+                <a href="/admin/guide" className="inline-flex min-h-11 items-center text-white/80 hover:text-white" download>
+                  Download the guide
+                </a>
                 <Link href="/admin/account" className="inline-flex min-h-11 items-center text-white/80 hover:text-white">
                   Change password
                 </Link>
@@ -335,6 +338,9 @@ export function AdminShell({ user: rawUser, children }: { user: AdminUser; child
                 View store
               </Link>
               <AddToScreen className="text-white/80 hover:text-white" />
+              <a href="/admin/guide" className="text-white/80 hover:text-white" download>
+                Download the guide
+              </a>
               <Link href="/admin/account" className="text-white/80 hover:text-white">
                 Change password
               </Link>

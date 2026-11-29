@@ -32,6 +32,9 @@ if (process.env.NODE_ENV === "production") {
 
 const nextConfig: NextConfig = {
   allowedDevOrigins: ["127.0.0.1"],
+  outputFileTracingIncludes: {
+    "/admin/guide": ["./docs/ashanti-admin-guide.pdf"],
+  },
   poweredByHeader: false,
   serverExternalPackages: ["pdf-parse", "@napi-rs/canvas", "xlsx", "pg", "argon2"],
   experimental: {
