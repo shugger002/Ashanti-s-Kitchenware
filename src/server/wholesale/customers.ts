@@ -507,7 +507,8 @@ async function lockOpenInvoices(db: Db, customerId: string) {
   );
 }
 
-async function allocate(db: Db, paymentId: string, allocations: Allocation[]) {
+/** Puts payment money against invoices and updates what each invoice has been paid. Orders must be locked. */
+export async function allocatePayment(db: Db, paymentId: string, allocations: Allocation[]) {
   for (const allocation of allocations) {
     await db.query(sql`
       INSERT INTO payment_allocations (payment_id, order_id, amount)
@@ -556,7 +557,7 @@ export async function applyUnappliedCredit(db: Db, customerId: string): Promise<
     const remaining = open.filter((invoice) => invoice.outstanding > 0);
     if (remaining.length === 0) break;
     const plan = planAllocation(parseMoney(credit.unapplied), remaining);
-    await allocate(db, credit.id, plan.allocations);
+    await allocatePayment(db, credit.id, plan.allocations);
     for (const allocation of plan.allocations) {
       const invoice = open.find((i) => i.orderId === allocation.orderId)!;
       invoice.outstanding = parseMoney(invoice.outstanding - allocation.amount);
@@ -630,7 +631,7 @@ export async function recordCustomerPayment(input: RecordPaymentInput, actorUser
       RETURNING id
     `);
     const paymentId = inserted.rows[0]!.id;
-    if (plan) await allocate(db, paymentId, plan.allocations);
+    if (plan) await allocatePayment(db, paymentId, plan.allocations);
     await applyUnappliedCredit(db, input.customerId);
 
     const totals = await db.query<{ allocated: string }>(sql`

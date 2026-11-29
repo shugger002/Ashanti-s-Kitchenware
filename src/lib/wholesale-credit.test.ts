@@ -90,6 +90,7 @@ test("credit check: over limit, no limit, overdue, hold and blocked", () => {
   assert.deepEqual(checkCredit({ ...base, creditLimit: 0, newAmount: 1 }).problems, ["no_credit"]);
   assert.deepEqual(checkCredit({ ...base, overdueCount: 1, newAmount: 10 }).problems, ["overdue"]);
   assert.deepEqual(checkCredit({ ...base, status: "on_hold", newAmount: 10 }).problems, ["on_hold"]);
+  assert.deepEqual(checkCredit({ ...base, status: "on_hold", newAmount: 0 }).problems, [], "on hold can still pay cash");
   assert.deepEqual(checkCredit({ ...base, status: "blocked", newAmount: 0 }).problems, ["blocked"]);
 });
 
@@ -104,6 +105,15 @@ test("credit check: money already on account counts towards the limit", () => {
   });
   assert.equal(check.outstanding, 400);
   assert.equal(check.ok, true);
+  const covered = checkCredit({
+    status: "active",
+    creditLimit: 0,
+    outstanding: 0,
+    unappliedCredit: 200,
+    overdueCount: 0,
+    newAmount: 150,
+  });
+  assert.deepEqual(covered.problems, [], "money on account pays for a cash-only customer's sale");
 });
 
 test("due dates and phone numbers", () => {

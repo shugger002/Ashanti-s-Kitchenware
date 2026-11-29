@@ -4,9 +4,18 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useMemo, useRef, useState, useTransition } from "react";
 import { Minus, Plus, ScanLine, Search, Trash2, X } from "lucide-react";
-import { completeTillSaleAction } from "@/app/admin/pos/actions";
+import { completeTillSaleAction, completeWholesaleSaleAction } from "@/app/admin/pos/actions";
 import type { TillSale } from "@/server/pos/sale";
+import type { WholesaleSale } from "@/server/pos/wholesale-sale";
 import {
+  WholesaleCustomerPicker,
+  WholesaleDone,
+  WholesalePayment,
+  wholesalePlan,
+  type WholesalePaymentState,
+} from "@/components/admin/pos/wholesale-panel";
+import {
+  type TillCustomer,
   availableFor,
   cashChange,
   findBySku,
@@ -23,7 +32,11 @@ import { formatGhs } from "@/lib/money";
 import { buttonClass } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 
-const METHOD_LABEL: Record<TillMethod, string> = { cash: "Cash", momo: "Mobile money", card: "Card" };
+const METHOD_LABEL: Record<TillMethod, string> = {
+  cash: "Cash",
+  momo: "Mobile money",
+  card: "Card",
+};
 
 function newKey() {
   return typeof crypto !== "undefined" && "randomUUID" in crypto
@@ -35,8 +48,28 @@ function priceOf(product: TillProduct) {
   return product.salePrice ?? product.price;
 }
 
-export function Till({ products, cashierName }: { products: TillProduct[]; cashierName: string }) {
+const EMPTY_WHOLESALE_PAYMENT: WholesalePaymentState = {
+  paidNow: "",
+  method: "cash",
+  tendered: "",
+  reference: "",
+};
+
+export function Till({
+  products,
+  cashierName,
+  customers,
+}: {
+  products: TillProduct[];
+  cashierName: string;
+  /** Wholesale customers; leave out when this person cannot make wholesale sales. */
+  customers?: TillCustomer[];
+}) {
   const router = useRouter();
+  const [mode, setMode] = useState<"retail" | "wholesale">("retail");
+  const [customerId, setCustomerId] = useState<string | null>(null);
+  const [wholesalePayment, setWholesalePayment] = useState<WholesalePaymentState>(EMPTY_WHOLESALE_PAYMENT);
+  const [wholesaleSale, setWholesaleSale] = useState<WholesaleSale | null>(null);
   const searchRef = useRef<HTMLInputElement>(null);
   const [text, setText] = useState("");
   const [category, setCategory] = useState<string | null>(null);
@@ -62,18 +95,23 @@ export function Till({ products, cashierName }: { products: TillProduct[]; cashi
   );
   const shown = useMemo(() => searchTill(products, text, category).slice(0, 120), [products, text, category]);
 
-  const priced = useMemo((): { basket: PricedBasket | null; problem: string } => {
+  const priced = useMemo((): {
+    basket: PricedBasket | null;
+    problem: string;
+  } => {
     if (basket.length === 0) return { basket: null, problem: "" };
     try {
-      return { basket: priceBasket("retail", basket, catalog), problem: "" };
+      return { basket: priceBasket(mode, basket, catalog), problem: "" };
     } catch (problem) {
       return {
         basket: null,
         problem: problem instanceof PricingError ? problem.message : "Something in the basket cannot be priced.",
       };
     }
-  }, [basket, catalog]);
+  }, [basket, catalog, mode]);
 
+  const wholesale = mode === "wholesale";
+  const customer = customers?.find((c) => c.id === customerId) ?? null;
   const total = priced.basket?.subtotal ?? 0;
   const tenderedNumber = tendered.trim() ? Number(tendered) : Number.NaN;
   const change = method === "cash" ? cashChange(total, tenderedNumber) : 0;
@@ -81,9 +119,21 @@ export function Till({ products, cashierName }: { products: TillProduct[]; cashi
     const product = byId.get(line.productId);
     return !product || line.quantity > availableFor(product, line.variantId);
   });
-  const paymentReady =
-    method === "cash" ? change != null : reference.trim().length >= 4;
+  const plan = wholesalePlan(customer, total, wholesalePayment);
+  const paymentReady = wholesale
+    ? Boolean(customer) && customer?.status !== "blocked" && !plan.paymentProblem && plan.problems.length === 0
+    : method === "cash"
+      ? change != null
+      : reference.trim().length >= 4;
   const canComplete = Boolean(priced.basket) && overStock.length === 0 && paymentReady && !pending;
+  function switchMode(next: "retail" | "wholesale") {
+    if (next === mode) return;
+    setMode(next);
+    setSale(null);
+    setWholesaleSale(null);
+    setError("");
+    setSaleKey(newKey());
+  }
 
   function changeBasket(next: BasketLine[]) {
     setBasket(next);
@@ -94,7 +144,9 @@ export function Till({ products, cashierName }: { products: TillProduct[]; cashi
     const stock = availableFor(product, variantId);
     const key = lineKey({ productId: product.productId, variantId });
     const current = basket.find((line) => lineKey(line) === key);
-    const label = variantId ? `${product.name}, ${product.variants.find((v) => v.id === variantId)?.name}` : product.name;
+    const label = variantId
+      ? `${product.name}, ${product.variants.find((v) => v.id === variantId)?.name}`
+      : product.name;
     if ((current?.quantity ?? 0) + 1 > stock) {
       setNotice(stock === 0 ? `${label} is sold out.` : `Only ${stock} of ${label} on the shelf.`);
       return;
@@ -147,6 +199,7 @@ export function Till({ products, cashierName }: { products: TillProduct[]; cashi
     setCustomerPhone("");
     setCustomerOpen(false);
     setMethod("cash");
+    setWholesalePayment(EMPTY_WHOLESALE_PAYMENT);
     setError("");
     setNotice("");
   }
@@ -154,6 +207,8 @@ export function Till({ products, cashierName }: { products: TillProduct[]; cashi
   function startNewSale() {
     clearSale();
     setSale(null);
+    setWholesaleSale(null);
+    setCustomerId(null);
     setSaleKey(newKey());
     searchRef.current?.focus();
   }
@@ -161,6 +216,31 @@ export function Till({ products, cashierName }: { products: TillProduct[]; cashi
   function complete() {
     if (!canComplete || !priced.basket) return;
     setError("");
+    if (wholesale && customer) {
+      startTransition(async () => {
+        const result = await completeWholesaleSaleAction({
+          customerId: customer.id,
+          lines: basket,
+          paidNow: plan.paidNow,
+          method: plan.paidNow > 0 ? wholesalePayment.method : null,
+          amountTendered:
+            plan.paidNow > 0 && wholesalePayment.method === "cash" && wholesalePayment.tendered.trim()
+              ? Number(wholesalePayment.tendered)
+              : null,
+          reference: plan.paidNow > 0 && wholesalePayment.method !== "cash" ? wholesalePayment.reference : null,
+          idempotencyKey: saleKey,
+          expectedTotal: total,
+        });
+        if (result.ok) {
+          setWholesaleSale(result.sale);
+          clearSale();
+        } else {
+          setError(result.error);
+        }
+        router.refresh();
+      });
+      return;
+    }
     startTransition(async () => {
       const result = await completeTillSaleAction({
         lines: basket,
@@ -187,7 +267,10 @@ export function Till({ products, cashierName }: { products: TillProduct[]; cashi
       <section aria-label="Products" className="min-w-0">
         <div className="admin-panel flex flex-col gap-3 p-3">
           <div className="relative">
-            <Search className="pointer-events-none absolute left-3 top-1/2 size-5 -translate-y-1/2 text-muted" aria-hidden />
+            <Search
+              className="pointer-events-none absolute left-3 top-1/2 size-5 -translate-y-1/2 text-muted"
+              aria-hidden
+            />
             <label htmlFor="till-search" className="sr-only">
               Search or scan a product
             </label>
@@ -220,7 +303,10 @@ export function Till({ products, cashierName }: { products: TillProduct[]; cashi
                 <X className="size-5" aria-hidden />
               </button>
             ) : (
-              <ScanLine className="pointer-events-none absolute right-3 top-1/2 size-5 -translate-y-1/2 text-muted" aria-hidden />
+              <ScanLine
+                className="pointer-events-none absolute right-3 top-1/2 size-5 -translate-y-1/2 text-muted"
+                aria-hidden
+              />
             )}
           </div>
           {categories.length > 1 ? (
@@ -249,7 +335,9 @@ export function Till({ products, cashierName }: { products: TillProduct[]; cashi
 
         {shown.length === 0 ? (
           <p className="admin-panel mt-3 px-4 py-10 text-center text-sm text-muted">
-            {products.length === 0 ? "No products are on sale yet." : "Nothing matches. Try another word or clear the search."}
+            {products.length === 0
+              ? "No products are on sale yet."
+              : "Nothing matches. Try another word or clear the search."}
           </p>
         ) : (
           <ul className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-3 xl:grid-cols-4">
@@ -294,8 +382,36 @@ export function Till({ products, cashierName }: { products: TillProduct[]; cashi
         )}
       </section>
 
-      <aside aria-label="Sale" className="admin-panel flex flex-col p-0 lg:sticky lg:top-4 lg:max-h-[calc(100dvh-2rem)] lg:overflow-y-auto">
-        {sale ? (
+      <aside
+        aria-label="Sale"
+        className="admin-panel flex flex-col p-0 lg:sticky lg:top-4 lg:max-h-[calc(100dvh-2rem)] lg:overflow-y-auto"
+      >
+        {customers ? (
+          <div
+            className="grid grid-cols-2 gap-1 border-b border-border p-2"
+            role="radiogroup"
+            aria-label="Kind of sale"
+          >
+            {(["retail", "wholesale"] as const).map((option) => (
+              <button
+                key={option}
+                type="button"
+                role="radio"
+                aria-checked={mode === option}
+                onClick={() => switchMode(option)}
+                className={cn(
+                  buttonClass("ghost", "h-11 min-h-11 px-2 text-sm"),
+                  mode === option && "bg-foreground text-background hover:bg-foreground",
+                )}
+              >
+                {option === "retail" ? "Walk-in" : "Wholesale"}
+              </button>
+            ))}
+          </div>
+        ) : null}
+        {wholesale && wholesaleSale ? (
+          <WholesaleDone sale={wholesaleSale} onNewSale={startNewSale} />
+        ) : !wholesale && sale ? (
           <div className="flex flex-col gap-4 p-5" role="status">
             <p className="text-[11px] uppercase tracking-[0.16em] text-muted">Sale complete</p>
             {sale.method === "cash" ? (
@@ -314,10 +430,17 @@ export function Till({ products, cashierName }: { products: TillProduct[]; cashi
             )}
             <p className="text-sm">
               {sale.itemCount} {sale.itemCount === 1 ? "item" : "items"} · {sale.publicRef}
-              {sale.duplicate ? <span className="block text-muted">This sale was already saved, so it was not added twice.</span> : null}
+              {sale.duplicate ? (
+                <span className="block text-muted">This sale was already saved, so it was not added twice.</span>
+              ) : null}
             </p>
             <div className="flex flex-col gap-2">
-              <button type="button" onClick={startNewSale} className={buttonClass("primary", "h-14 min-h-14 w-full text-base")} autoFocus>
+              <button
+                type="button"
+                onClick={startNewSale}
+                className={buttonClass("primary", "h-14 min-h-14 w-full text-base")}
+                autoFocus
+              >
                 New sale
               </button>
               <Link href={`/admin/orders/${sale.orderId}`} className={buttonClass("secondary", "h-12 min-h-12 w-full")}>
@@ -327,6 +450,16 @@ export function Till({ products, cashierName }: { products: TillProduct[]; cashi
           </div>
         ) : (
           <>
+            {wholesale && customers ? (
+              <WholesaleCustomerPicker
+                customers={customers}
+                selected={customer}
+                onSelect={(next) => {
+                  setCustomerId(next?.id ?? null);
+                  setError("");
+                }}
+              />
+            ) : null}
             <div className="flex items-center justify-between border-b border-border px-4 py-3">
               <h2 className="text-lg">Basket</h2>
               {basket.length > 0 ? (
@@ -340,7 +473,9 @@ export function Till({ products, cashierName }: { products: TillProduct[]; cashi
 
             <div>
               {basket.length === 0 ? (
-                <p className="px-4 py-10 text-center text-sm text-muted">Tap a product or scan a code to start a sale.</p>
+                <p className="px-4 py-10 text-center text-sm text-muted">
+                  Tap a product or scan a code to start a sale.
+                </p>
               ) : (
                 <ul className="divide-y divide-border">
                   {basket.map((line) => {
@@ -352,7 +487,9 @@ export function Till({ products, cashierName }: { products: TillProduct[]; cashi
                     return (
                       <li key={key} className="px-4 py-3">
                         <div className="flex items-start justify-between gap-3">
-                          <p className="min-w-0 text-sm leading-5">{pricedLine?.name ?? product?.name ?? "No longer for sale"}</p>
+                          <p className="min-w-0 text-sm leading-5">
+                            {pricedLine?.name ?? product?.name ?? "No longer for sale"}
+                          </p>
                           <p className="shrink-0 text-sm font-medium tabular-nums">
                             {pricedLine ? formatGhs(pricedLine.lineTotal) : "—"}
                           </p>
@@ -365,7 +502,11 @@ export function Till({ products, cashierName }: { products: TillProduct[]; cashi
                               className="inline-flex size-11 items-center justify-center border border-border"
                               aria-label="One less"
                             >
-                              {line.quantity === 1 ? <Trash2 className="size-4" aria-hidden /> : <Minus className="size-4" aria-hidden />}
+                              {line.quantity === 1 ? (
+                                <Trash2 className="size-4" aria-hidden />
+                              ) : (
+                                <Minus className="size-4" aria-hidden />
+                              )}
                             </button>
                             <label className="sr-only" htmlFor={`qty-${key}`}>
                               Quantity
@@ -393,8 +534,22 @@ export function Till({ products, cashierName }: { products: TillProduct[]; cashi
                             {pricedLine ? `${formatGhs(pricedLine.unitPrice)} each` : ""}
                           </p>
                         </div>
+                        {wholesale && pricedLine?.tierLabel ? (
+                          <p className="mt-1 text-xs text-muted">
+                            Wholesale {pricedLine.tierLabel}
+                            {pricedLine.savings > 0 ? ` · saves ${formatGhs(pricedLine.savings)}` : ""}
+                          </p>
+                        ) : null}
+                        {wholesale && pricedLine?.belowWholesaleMinimum && product?.wholesaleMinQty ? (
+                          <p className="mt-1 text-xs text-accent">
+                            Shelf price. Wholesale price from {product.wholesaleMinQty}{" "}
+                            {product.unitLabel === "piece" ? "pieces" : `${product.unitLabel}s`}.
+                          </p>
+                        ) : null}
                         {short ? (
-                          <p className="mt-1 text-xs text-accent">{stock === 0 ? "None left on the shelf." : `Only ${stock} on the shelf.`}</p>
+                          <p className="mt-1 text-xs text-accent">
+                            {stock === 0 ? "None left on the shelf." : `Only ${stock} on the shelf.`}
+                          </p>
                         ) : null}
                       </li>
                     );
@@ -409,114 +564,140 @@ export function Till({ products, cashierName }: { products: TillProduct[]; cashi
                 <span className="text-sm text-muted">Total</span>
                 <span className="font-serif text-3xl tabular-nums">{formatGhs(total)}</span>
               </div>
+              {wholesale && (priced.basket?.savings ?? 0) > 0 ? (
+                <p className="mt-1 text-right text-xs text-muted">
+                  Wholesale saves {formatGhs(priced.basket?.savings ?? 0)}
+                </p>
+              ) : null}
 
-              <div className="mt-4 grid grid-cols-3 gap-1" role="radiogroup" aria-label="How the customer pays">
-                {TILL_METHODS.map((option) => (
-                  <button
-                    key={option}
-                    type="button"
-                    role="radio"
-                    aria-checked={method === option}
-                    onClick={() => {
-                      setMethod(option);
-                      setError("");
-                    }}
-                    className={cn(
-                      buttonClass("ghost", "h-12 min-h-12 px-2 text-sm"),
-                      "border border-border",
-                      method === option && "border-foreground bg-foreground text-background hover:bg-foreground",
-                    )}
-                  >
-                    {METHOD_LABEL[option]}
-                  </button>
-                ))}
-              </div>
-
-              {method === "cash" ? (
-                <div className="mt-3">
-                  <label className="block text-sm" htmlFor="till-tendered">
-                    Cash taken (GH₵)
-                  </label>
-                  <input
-                    id="till-tendered"
-                    type="number"
-                    inputMode="decimal"
-                    step="0.01"
-                    min="0"
-                    value={tendered}
-                    onChange={(event) => setTendered(event.target.value)}
-                    className="input mt-1 h-12 min-h-12 text-lg tabular-nums"
+              {wholesale ? (
+                customer ? (
+                  <WholesalePayment
+                    customer={customer}
+                    total={total}
+                    state={wholesalePayment}
+                    onChange={setWholesalePayment}
                   />
-                  {total > 0 ? (
-                    <div className="mt-2 flex flex-wrap gap-1">
-                      {quickTenders(total).map((amount) => (
-                        <button
-                          key={amount}
-                          type="button"
-                          onClick={() => setTendered(amount.toFixed(2))}
-                          className={buttonClass("secondary", "h-10 min-h-10 px-3 text-sm tabular-nums")}
-                        >
-                          {amount === total ? "Exact" : formatGhs(amount)}
-                        </button>
-                      ))}
-                    </div>
-                  ) : null}
-                  <p className="mt-2 flex items-baseline justify-between text-sm">
-                    <span className="text-muted">Change</span>
-                    <span className={cn("text-lg tabular-nums", change == null && tendered && "text-accent")}>
-                      {change == null ? (tendered ? "Not enough cash" : "—") : formatGhs(change)}
-                    </span>
-                  </p>
-                </div>
-              ) : (
-                <div className="mt-3">
-                  <label className="block text-sm" htmlFor="till-reference">
-                    {method === "momo" ? "Transaction ID" : "Approval code"}
-                  </label>
-                  <span className="mt-0.5 block text-xs text-muted">
-                    {method === "momo"
-                      ? "Only complete the sale after the money shows on the shop phone."
-                      : "Only complete the sale after the card machine says approved."}
-                  </span>
-                  <input
-                    id="till-reference"
-                    value={reference}
-                    onChange={(event) => setReference(event.target.value)}
-                    autoComplete="off"
-                    className="input mt-1 h-12 min-h-12"
-                  />
-                </div>
-              )}
-
-              <div className="mt-3">
-                {customerOpen ? (
-                  <div className="grid gap-2 sm:grid-cols-2">
-                    <label className="block text-xs">
-                      Customer name
-                      <input
-                        value={customerName}
-                        onChange={(event) => setCustomerName(event.target.value)}
-                        maxLength={120}
-                        className="input mt-1 h-11 min-h-11"
-                      />
-                    </label>
-                    <label className="block text-xs">
-                      Phone
-                      <input
-                        value={customerPhone}
-                        onChange={(event) => setCustomerPhone(event.target.value)}
-                        inputMode="tel"
-                        autoComplete="off"
-                        className="input mt-1 h-11 min-h-11"
-                      />
-                    </label>
-                  </div>
                 ) : (
-                  <button type="button" onClick={() => setCustomerOpen(true)} className="text-sm text-muted hover:text-accent">
-                    Add customer name or phone (optional)
-                  </button>
-                )}
-              </div>
+                  <p className="mt-4 text-sm text-muted">
+                    Pick the wholesale customer above to see their prices and credit.
+                  </p>
+                )
+              ) : (
+                <>
+                  <div className="mt-4 grid grid-cols-3 gap-1" role="radiogroup" aria-label="How the customer pays">
+                    {TILL_METHODS.map((option) => (
+                      <button
+                        key={option}
+                        type="button"
+                        role="radio"
+                        aria-checked={method === option}
+                        onClick={() => {
+                          setMethod(option);
+                          setError("");
+                        }}
+                        className={cn(
+                          buttonClass("ghost", "h-12 min-h-12 px-2 text-sm"),
+                          "border border-border",
+                          method === option && "border-foreground bg-foreground text-background hover:bg-foreground",
+                        )}
+                      >
+                        {METHOD_LABEL[option]}
+                      </button>
+                    ))}
+                  </div>
+
+                  {method === "cash" ? (
+                    <div className="mt-3">
+                      <label className="block text-sm" htmlFor="till-tendered">
+                        Cash taken (GH₵)
+                      </label>
+                      <input
+                        id="till-tendered"
+                        type="number"
+                        inputMode="decimal"
+                        step="0.01"
+                        min="0"
+                        value={tendered}
+                        onChange={(event) => setTendered(event.target.value)}
+                        className="input mt-1 h-12 min-h-12 text-lg tabular-nums"
+                      />
+                      {total > 0 ? (
+                        <div className="mt-2 flex flex-wrap gap-1">
+                          {quickTenders(total).map((amount) => (
+                            <button
+                              key={amount}
+                              type="button"
+                              onClick={() => setTendered(amount.toFixed(2))}
+                              className={buttonClass("secondary", "h-10 min-h-10 px-3 text-sm tabular-nums")}
+                            >
+                              {amount === total ? "Exact" : formatGhs(amount)}
+                            </button>
+                          ))}
+                        </div>
+                      ) : null}
+                      <p className="mt-2 flex items-baseline justify-between text-sm">
+                        <span className="text-muted">Change</span>
+                        <span className={cn("text-lg tabular-nums", change == null && tendered && "text-accent")}>
+                          {change == null ? (tendered ? "Not enough cash" : "—") : formatGhs(change)}
+                        </span>
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="mt-3">
+                      <label className="block text-sm" htmlFor="till-reference">
+                        {method === "momo" ? "Transaction ID" : "Approval code"}
+                      </label>
+                      <span className="mt-0.5 block text-xs text-muted">
+                        {method === "momo"
+                          ? "Only complete the sale after the money shows on the shop phone."
+                          : "Only complete the sale after the card machine says approved."}
+                      </span>
+                      <input
+                        id="till-reference"
+                        value={reference}
+                        onChange={(event) => setReference(event.target.value)}
+                        autoComplete="off"
+                        className="input mt-1 h-12 min-h-12"
+                      />
+                    </div>
+                  )}
+
+                  <div className="mt-3">
+                    {customerOpen ? (
+                      <div className="grid gap-2 sm:grid-cols-2">
+                        <label className="block text-xs">
+                          Customer name
+                          <input
+                            value={customerName}
+                            onChange={(event) => setCustomerName(event.target.value)}
+                            maxLength={120}
+                            className="input mt-1 h-11 min-h-11"
+                          />
+                        </label>
+                        <label className="block text-xs">
+                          Phone
+                          <input
+                            value={customerPhone}
+                            onChange={(event) => setCustomerPhone(event.target.value)}
+                            inputMode="tel"
+                            autoComplete="off"
+                            className="input mt-1 h-11 min-h-11"
+                          />
+                        </label>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setCustomerOpen(true)}
+                        className="text-sm text-muted hover:text-accent"
+                      >
+                        Add customer name or phone (optional)
+                      </button>
+                    )}
+                  </div>
+                </>
+              )}
 
               {error ? (
                 <p className="mt-3 border border-accent/30 bg-accent/10 px-3 py-2 text-sm text-accent" role="alert">
@@ -529,7 +710,15 @@ export function Till({ products, cashierName }: { products: TillProduct[]; cashi
                 disabled={!canComplete}
                 className={buttonClass("primary", "mt-4 h-14 min-h-14 w-full text-base disabled:opacity-50")}
               >
-                {pending ? "Saving…" : total > 0 ? `Complete sale · ${formatGhs(total)}` : "Complete sale"}
+                {pending
+                  ? "Saving…"
+                  : wholesale
+                    ? total > 0
+                      ? `Complete wholesale sale · ${formatGhs(total)}`
+                      : "Complete wholesale sale"
+                    : total > 0
+                      ? `Complete sale · ${formatGhs(total)}`
+                      : "Complete sale"}
               </button>
             </div>
           </>
@@ -544,7 +733,10 @@ export function Till({ products, cashierName }: { products: TillProduct[]; cashi
           aria-labelledby="till-picker-title"
           onClick={() => setPicker(null)}
         >
-          <div className="admin-panel max-h-[80dvh] w-full max-w-lg overflow-y-auto p-4" onClick={(event) => event.stopPropagation()}>
+          <div
+            className="admin-panel max-h-[80dvh] w-full max-w-lg overflow-y-auto p-4"
+            onClick={(event) => event.stopPropagation()}
+          >
             <div className="flex items-start justify-between gap-3">
               <h2 id="till-picker-title" className="text-lg leading-tight">
                 {picker.name}

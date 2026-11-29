@@ -1,4 +1,6 @@
+import Link from "next/link";
 import { notFound } from "next/navigation";
+import { paymentMethodLabel } from "@/lib/wholesale-credit";
 import { requirePermission } from "@/server/auth/authorize";
 import { hasPermission } from "@/server/auth/types";
 import { getOrderById, ORDER_TRANSITIONS } from "@/server/orders/service";
@@ -96,7 +98,10 @@ export default async function AdminOrderDetailPage({
   const discountAmount = Number(order.discount_amount ?? 0);
   const customerStep = customerTrackIndex(status);
   const pieceCount = data.items.reduce((sum, item) => sum + item.quantity, 0);
+  const channel = text(order.channel) || "online";
+  const wholesaleId = text(order.wholesale_customer_id);
   const danger = allowed.filter((value) => {
+    if (channel === "pos_wholesale") return false;
     if (value === "cancelled") return paymentStatus !== "paid";
     if (value === "refunded") return canCapture && paymentStatus === "paid";
     return false;
@@ -245,6 +250,58 @@ export default async function AdminOrderDetailPage({
             </div>
           </AdminSection>
 
+          {channel === "pos_wholesale" ? (
+            <AdminSection title={`Invoice ${text(order.invoice_number)}`} hint="Wholesale sale at the till.">
+              <dl className="space-y-2 text-sm">
+                <div className="flex justify-between gap-3">
+                  <dt className="text-muted">Total</dt>
+                  <dd className="tabular-nums">{money(order.total)}</dd>
+                </div>
+                <div className="flex justify-between gap-3">
+                  <dt className="text-muted">Paid</dt>
+                  <dd className="tabular-nums">{money(order.amount_paid)}</dd>
+                </div>
+                <div className="flex justify-between gap-3">
+                  <dt className="text-muted">Still owed</dt>
+                  <dd className={`tabular-nums ${Number(order.total) > Number(order.amount_paid) ? "text-accent" : ""}`}>
+                    {money(Math.max(0, Number(order.total) - Number(order.amount_paid)))}
+                  </dd>
+                </div>
+                {order.due_date && Number(order.total) > Number(order.amount_paid) ? (
+                  <div className="flex justify-between gap-3">
+                    <dt className="text-muted">Due</dt>
+                    <dd>
+                      {order.due_date instanceof Date
+                        ? order.due_date.toLocaleDateString("en-GH", { day: "numeric", month: "short", year: "numeric" })
+                        : text(order.due_date).slice(0, 10)}
+                    </dd>
+                  </div>
+                ) : null}
+              </dl>
+              {data.allocations.length > 0 ? (
+                <ul className="mt-3 divide-y divide-border border-t border-border text-sm">
+                  {data.allocations.map((allocation) => (
+                    <li key={allocation.payment_id} className="flex justify-between gap-3 py-2">
+                      <span className={allocation.status === "successful" ? "" : "text-muted line-through"}>
+                        {paymentMethodLabel(allocation.method)}
+                        {allocation.provider_ref ? ` · ${allocation.provider_ref}` : ""}
+                        <span className="block text-xs text-muted">{formatAccraWhen(allocation.created_at)}</span>
+                      </span>
+                      <span className="tabular-nums">{money(allocation.amount)}</span>
+                    </li>
+                  ))}
+                </ul>
+              ) : null}
+              {wholesaleId ? (
+                <div className="mt-4 flex flex-col gap-2">
+                  <Link href={`/admin/wholesale/${wholesaleId}#payment`} className={adminButton()}>
+                    {Number(order.total) > Number(order.amount_paid) ? "Take a payment" : "Customer account"}
+                  </Link>
+                </div>
+              ) : null}
+            </AdminSection>
+          ) : null}
+
           {paymentStatus !== "paid" && moolreNote(moolre) && !canCapture ? (
             <AdminSection title="Moolre">
               <p className="text-sm text-muted">{moolreNote(moolre)}</p>
@@ -272,7 +329,7 @@ export default async function AdminOrderDetailPage({
                 </button>
               </AdminSection>
             </form>
-          ) : paymentStatus === "paid" ? (
+          ) : paymentStatus === "paid" && channel !== "pos_wholesale" ? (
             <AdminSection title="Payment">
               <p className="text-sm text-muted">Marked paid.</p>
               {data.payments.length > 0 ? (
@@ -282,7 +339,9 @@ export default async function AdminOrderDetailPage({
                     return (
                       <li key={text(row.id)} className="flex justify-between gap-3 py-2">
                         <span>
-                          {text(row.provider)}
+                          {text(row.method) && text(row.provider) === "pos"
+                            ? `${paymentMethodLabel(text(row.method))} at the till`
+                            : text(row.provider)}
                           {text(row.provider_ref) ? ` · ${text(row.provider_ref)}` : ""}
                           <span className="block text-xs text-muted">{text(row.status)}</span>
                         </span>

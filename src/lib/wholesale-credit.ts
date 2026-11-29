@@ -122,17 +122,18 @@ export function checkCredit(input: {
   newAmount: number;
 }): CreditCheck {
   const creditLimit = parseMoney(input.creditLimit);
-  const owed = Math.max(0, cents(input.outstanding) - cents(input.unappliedCredit ?? 0));
-  const available = Math.max(0, cents(creditLimit) - owed) / 100;
+  const net = cents(input.outstanding) - cents(input.unappliedCredit ?? 0);
+  const after = net + cents(input.newAmount);
+  const available = Math.max(0, cents(creditLimit) - net) / 100;
   const problems: CreditProblem[] = [];
   if (input.status === "blocked") problems.push("blocked");
-  if (input.status === "on_hold") problems.push("on_hold");
-  if (cents(input.newAmount) > 0) {
+  if (cents(input.newAmount) > 0 && after > 0) {
+    if (input.status === "on_hold") problems.push("on_hold");
     if (cents(creditLimit) === 0) problems.push("no_credit");
-    else if (owed + cents(input.newAmount) > cents(creditLimit)) problems.push("over_limit");
+    else if (after > cents(creditLimit)) problems.push("over_limit");
     if (input.overdueCount > 0) problems.push("overdue");
   }
-  return { creditLimit, outstanding: owed / 100, available, problems, ok: problems.length === 0 };
+  return { creditLimit, outstanding: Math.max(0, net) / 100, available, problems, ok: problems.length === 0 };
 }
 
 export function creditProblemText(problem: CreditProblem, available: number) {
@@ -140,7 +141,7 @@ export function creditProblemText(problem: CreditProblem, available: number) {
     case "blocked":
       return "This customer is blocked. Sell for cash only after the owner unblocks them.";
     case "on_hold":
-      return "This customer is on hold. No new credit until a manager takes them off hold.";
+      return "This customer is on hold. Take full payment now; no new credit until a manager takes them off hold.";
     case "no_credit":
       return "This customer has no credit limit. Take full payment now.";
     case "over_limit":

@@ -19,6 +19,21 @@ export type TillProduct = Omit<PricingProduct, "variants" | "costPrice"> & {
   variants: TillVariant[];
 };
 
+/** A wholesale customer as the till sees them. */
+export type TillCustomer = {
+  id: string;
+  businessName: string;
+  contactName: string;
+  phone: string;
+  status: string;
+  creditLimit: number;
+  creditLeft: number;
+  owed: number;
+  overdueCount: number;
+  unappliedCredit: number;
+  paymentTermsDays: number;
+};
+
 export const TILL_METHODS = ["cash", "momo", "card"] as const;
 export type TillMethod = (typeof TILL_METHODS)[number];
 

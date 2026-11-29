@@ -226,8 +226,29 @@ export async function getOrderById(id: string) {
   `);
   const history = await query(sql`SELECT * FROM order_status_history WHERE order_id = ${id} ORDER BY created_at ASC`);
   const payments = await query(sql`SELECT * FROM payments WHERE order_id = ${id} ORDER BY created_at ASC`);
+  const allocations = await query<{
+    payment_id: string;
+    amount: string;
+    method: string | null;
+    provider_ref: string | null;
+    status: string;
+    created_at: string;
+  }>(sql`
+    SELECT pa.payment_id, pa.amount::text, p.method, p.provider_ref, p.status, p.created_at::text
+      FROM payment_allocations pa
+      JOIN payments p ON p.id = pa.payment_id
+     WHERE pa.order_id = ${id}
+     ORDER BY p.created_at ASC
+  `);
   const shipments = await query(sql`SELECT * FROM shipments WHERE order_id = ${id}`);
-  return { order: order.rows[0], items: items.rows, history: history.rows, payments: payments.rows, shipments: shipments.rows };
+  return {
+    order: order.rows[0],
+    items: items.rows,
+    history: history.rows,
+    payments: payments.rows,
+    allocations: allocations.rows,
+    shipments: shipments.rows,
+  };
 }
 
 export async function listOrdersForCustomer(customerId: string): Promise<OrderListItem[]> {
@@ -358,12 +379,15 @@ export async function transitionOrder(input: {
   trackingNumber?: string;
 }): Promise<void> {
   await withTransaction(async (db) => {
-    const current = await db.query<{ status: string; payment_status: string }>(
-      sql`SELECT status, payment_status FROM orders WHERE id = ${input.orderId} FOR UPDATE`,
+    const current = await db.query<{ status: string; payment_status: string; channel: string }>(
+      sql`SELECT status, payment_status, channel FROM orders WHERE id = ${input.orderId} FOR UPDATE`,
     );
     const from = current.rows[0]?.status;
     const paymentStatus = current.rows[0]?.payment_status;
     if (!from) throw new Error("Order not found");
+    if (current.rows[0]?.channel === "pos_wholesale" && (input.toStatus === "refunded" || input.toStatus === "cancelled")) {
+      throw new Error("Wholesale invoices cannot be refunded or cancelled here yet. Their payments sit on the customer's account.");
+    }
     const allowed = ORDER_TRANSITIONS[from] ?? [];
     if (!allowed.includes(input.toStatus)) {
       throw new Error(`Cannot move from ${from} to ${input.toStatus}`);

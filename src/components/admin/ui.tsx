@@ -202,6 +202,7 @@ export function deskActionLabel(action: string) {
     "review.unpublish": "Hid a review",
     "product.wholesale": "Changed wholesale prices",
     "pos.sale": "Sold at the till",
+    "pos.wholesale_sale": "Wholesale sale at the till",
     "wholesale.customer_create": "Added a wholesale customer",
     "wholesale.customer_update": "Edited a wholesale customer",
     "wholesale.credit_terms": "Changed credit terms",
