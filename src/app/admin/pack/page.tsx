@@ -10,17 +10,13 @@ import { buttonClass } from "@/components/ui/button";
 export default async function PackDeskPage() {
   const user = await requirePermission("orders.read");
   const canWrite = hasPermission(user.roles, "orders.write");
-  const [toPack, packing] = await Promise.all([
-    listOrders({ status: "paid", paymentStatus: "paid" }),
-    listOrders({ status: "packing", paymentStatus: "paid" }),
-  ]);
-  const orders = [...toPack, ...packing];
+  const orders = await listOrders({ packDesk: true });
 
   return (
     <div className="pack-desk">
       <AdminPageHeader
         title="Pack desk"
-        description="Paid tickets to pick, print, pack, then WhatsApp the shopper. Delivery charge is still quoted on WhatsApp, not on this ticket."
+        description="Paid online orders, and wholesale pickup or delivery still to pack. Packing does not take stock again. What a wholesale customer still owes stays on their account."
         action={
           <>
             <PrintTicketButton />
@@ -32,7 +28,7 @@ export default async function PackDeskPage() {
       />
       {orders.length === 0 ? (
         <div className="mt-8">
-          <EmptyState title="Nothing to pack" body="Paid orders appear here. After you start packing they stay on this desk until they go out or sit ready at the shop." />
+          <EmptyState title="Nothing to pack" body="Paid online orders appear here, and so do wholesale pickups and deliveries. After you start packing they stay on this desk until they go out or sit ready at the shop." />
         </div>
       ) : (
         <ul className="mt-8 space-y-5">

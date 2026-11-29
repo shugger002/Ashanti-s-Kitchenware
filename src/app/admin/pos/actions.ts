@@ -34,6 +34,8 @@ export async function completeWholesaleSaleAction(input: WholesaleSaleInput): Pr
   try {
     const sale = await createWholesaleSale(input, user.id);
     revalidatePath("/admin/pos");
+    revalidatePath("/admin/pack");
+    revalidatePath("/admin/orders");
     revalidatePath(`/admin/wholesale/${sale.customerId}`);
     return { ok: true, sale };
   } catch (error) {

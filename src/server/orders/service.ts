@@ -4,6 +4,8 @@ import { writeAuditLog } from "@/server/auth/audit";
 import { hitRateLimit } from "@/server/auth/rate-limit";
 import { isUuid } from "@/lib/utils";
 import { restockPaidOrder } from "@/server/inventory/service";
+import { payOutFromOpenShift } from "@/server/pos/shifts";
+import { parseMoney } from "@/lib/money";
 import { cancelUnpaidOrderTx } from "@/server/checkout/service";
 import { sendPackedOrderEmail, sendRefundedOrderEmail } from "@/server/notifications/order-mail";
 
@@ -37,6 +39,7 @@ export type OrderListItem = {
   status: string;
   paymentStatus: string;
   deliveryMethod: string;
+  channel: string;
   addressLine1: string | null;
   addressLine2: string | null;
   city: string | null;
@@ -56,8 +59,16 @@ export async function listOrders(filters: {
   status?: string;
   paymentStatus?: string;
   need?: OrderNeedFilter;
+  /** Paid online tickets, plus wholesale pickup and delivery that still need packing. */
+  packDesk?: boolean;
 }): Promise<OrderListItem[]> {
   const where = [];
+  if (filters.packDesk) {
+    where.push(sql`(
+      (o.channel = 'pos_wholesale' AND o.status IN ('paid', 'packing'))
+      OR (o.channel <> 'pos_wholesale' AND o.status IN ('paid', 'packing') AND o.payment_status = 'paid')
+    )`);
+  }
   if (filters.q) {
     const pattern = likeContains(filters.q);
     where.push(
@@ -85,6 +96,7 @@ export async function listOrders(filters: {
     status: string;
     payment_status: string;
     delivery_method: string;
+    channel: string;
     address_line1: string | null;
     address_line2: string | null;
     city: string | null;
@@ -96,7 +108,7 @@ export async function listOrders(filters: {
     created_at: Date;
     items: OrderPackLine[] | string | null;
   }>(sql`
-    SELECT o.id, o.public_ref, o.full_name, o.phone, o.email, o.status, o.payment_status, o.delivery_method,
+    SELECT o.id, o.public_ref, o.full_name, o.phone, o.email, o.status, o.payment_status, o.delivery_method, o.channel,
             o.address_line1, o.address_line2, o.city, o.region, o.delivery_instructions,
             o.subtotal::text, o.shipping_amount::text, o.total::text, o.created_at,
             COALESCE(
@@ -137,6 +149,7 @@ export async function listOrders(filters: {
     status: row.status,
     paymentStatus: row.payment_status,
     deliveryMethod: row.delivery_method,
+    channel: row.channel,
     addressLine1: row.address_line1,
     addressLine2: row.address_line2,
     city: row.city,
@@ -278,6 +291,7 @@ export async function listOrdersForCustomer(customerId: string): Promise<OrderLi
     status: row.status,
     paymentStatus: row.payment_status,
     deliveryMethod: row.delivery_method,
+    channel: "online",
     addressLine1: null,
     addressLine2: null,
     city: null,
@@ -432,14 +446,32 @@ export async function transitionOrder(input: {
       if (paid.rows[0]?.payment_status !== "paid") {
         throw new Error("Only a paid order can be marked refunded.");
       }
+      const already = await db.query<{ id: string }>(sql`SELECT id FROM returns WHERE order_id = ${input.orderId} LIMIT 1`);
+      if (already.rows[0]) throw new Error("This order already has a return. Add another return for anything still out.");
+      const cashOut = await db.query<{ amount: string; shift_status: string | null }>(sql`
+        SELECT p.amount::text, s.status AS shift_status
+          FROM payments p
+          LEFT JOIN shifts s ON s.id = p.shift_id
+         WHERE p.order_id = ${input.orderId} AND p.status = 'successful' AND p.method = 'cash'
+      `);
       await restockPaidOrder(db, { orderId: input.orderId });
       await db.query(
-        sql`UPDATE orders SET payment_status = 'refunded', updated_at = now() WHERE id = ${input.orderId}`,
+        sql`UPDATE orders SET payment_status = 'refunded', amount_paid = 0, updated_at = now() WHERE id = ${input.orderId}`,
       );
       await db.query(sql`
         UPDATE payments SET status = 'refunded', updated_at = now()
          WHERE order_id = ${input.orderId} AND status = 'successful'
       `);
+      const closedCash = cashOut.rows
+        .filter((row) => row.shift_status !== "open")
+        .reduce((sum, row) => sum + parseMoney(row.amount), 0);
+      if (closedCash > 0) {
+        await payOutFromOpenShift(db, {
+          actorUserId: input.actorUserId,
+          amount: parseMoney(closedCash),
+          reason: "Refund after the till was closed",
+        });
+      }
     }
     await writeAuditLog(
       {

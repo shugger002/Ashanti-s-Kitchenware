@@ -96,7 +96,7 @@ export default async function AdminHomePage({
       href: "/admin/orders?status=paid",
       label: "Ready to pack",
       value: count(metrics.ready_to_pack),
-      hint: "Paid, not packed yet",
+      hint: "Not packed yet",
     },
     {
       href: "/admin/orders?status=packing",

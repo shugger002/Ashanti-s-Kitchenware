@@ -76,6 +76,8 @@ test("payment status follows the amount paid", () => {
   assert.equal(paymentStatusFor(100, 40), "partially_paid");
   assert.equal(paymentStatusFor(100, 100), "paid");
   assert.equal(paymentStatusFor(0.3, 0.1 + 0.2), "paid");
+  assert.equal(paymentStatusFor(100, 70, 30), "paid");
+  assert.equal(paymentStatusFor(100, 40, 30), "partially_paid");
 });
 
 test("credit check: within limit is fine", () => {

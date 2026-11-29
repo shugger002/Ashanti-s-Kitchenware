@@ -62,7 +62,7 @@ export const dashboardMetrics = cache(async () => {
         count(*)::text AS total_orders,
         count(*) FILTER (WHERE payment_status = 'paid' AND status NOT IN ('cancelled','refunded'))::text AS paid_orders,
         count(*) FILTER (WHERE payment_status IN ('pending','unpaid') AND status = 'pending_payment')::text AS pending_orders,
-        count(*) FILTER (WHERE payment_status = 'paid' AND status = 'paid')::text AS ready_to_pack,
+        count(*) FILTER (WHERE status = 'paid' AND (channel = 'pos_wholesale' OR payment_status = 'paid'))::text AS ready_to_pack,
         count(*) FILTER (WHERE status = 'packing')::text AS packing_orders,
         count(*) FILTER (WHERE status IN ('shipped','ready_for_collection'))::text AS out_for_delivery,
         COALESCE(SUM(total) FILTER (WHERE payment_status = 'paid' AND status NOT IN ('cancelled','refunded')), 0)::text AS revenue,

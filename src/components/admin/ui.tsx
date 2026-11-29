@@ -194,6 +194,7 @@ export function deskActionLabel(action: string) {
     "inventory.sale": "Sold a piece in the shop",
     "inventory.csv": "Updated stock from a file",
     "order.transition": "Moved an order",
+    "order.return": "Recorded a return",
     "payments.capture": "Marked an order paid",
     "coupon.create": "Added a coupon",
     "coupon.update": "Changed a coupon",

@@ -59,6 +59,16 @@ const EMPTY_WHOLESALE_PAYMENT: WholesalePaymentState = {
   method: "cash",
   tendered: "",
   reference: "",
+  fulfilment: "take_now",
+  pickupNote: "",
+  recipientName: "",
+  recipientPhone: "",
+  addressLine1: "",
+  city: "",
+  region: "",
+  instructions: "",
+  requestedDate: "",
+  fee: "",
 };
 
 export function Till({
@@ -141,7 +151,12 @@ export function Till({
       return { value: null, problem: problem instanceof Error ? problem.message : "Check the price changes." };
     }
   }, [wholesale, priced.basket, priceChanges, discountNumber]);
-  const total = wholesale ? (priced.basket?.subtotal ?? 0) : (adjusted.value?.total ?? 0);
+  const goodsTotal = wholesale ? (priced.basket?.subtotal ?? 0) : (adjusted.value?.total ?? 0);
+  const deliveryFee =
+    wholesale && wholesalePayment.fulfilment === "delivery" && wholesalePayment.fee.trim() !== ""
+      ? Number(wholesalePayment.fee)
+      : 0;
+  const total = goodsTotal + (Number.isFinite(deliveryFee) && deliveryFee > 0 ? deliveryFee : 0);
   const isAdjusted = !wholesale && Boolean(adjusted.value?.adjusted);
   const fingerprint = adjusted.value ? adjustmentFingerprint(adjusted.value.priceChanges, adjusted.value.discount) : "";
   const reasonOk = adjustReason.trim().length >= 3;
@@ -288,6 +303,21 @@ export function Till({
           reference: plan.paidNow > 0 && wholesalePayment.method !== "cash" ? wholesalePayment.reference : null,
           idempotencyKey: saleKey,
           expectedTotal: total,
+          fulfilment: wholesalePayment.fulfilment,
+          pickupNote: wholesalePayment.pickupNote,
+          delivery:
+            wholesalePayment.fulfilment === "delivery"
+              ? {
+                  recipientName: wholesalePayment.recipientName,
+                  recipientPhone: wholesalePayment.recipientPhone,
+                  addressLine1: wholesalePayment.addressLine1,
+                  city: wholesalePayment.city,
+                  region: wholesalePayment.region,
+                  instructions: wholesalePayment.instructions,
+                  requestedDate: wholesalePayment.requestedDate,
+                  fee: deliveryFee > 0 ? deliveryFee : 0,
+                }
+              : null,
         });
         if (result.ok) {
           setWholesaleSale(result.sale);

@@ -11,7 +11,7 @@ import {
   recordCustomerPayment,
   updateCreditTerms,
 } from "@/server/wholesale/customers";
-import { transitionOrder } from "@/server/orders/service";
+import { listOrders, transitionOrder } from "@/server/orders/service";
 import { dropTestShift, ensureTestShift } from "@/server/pos/test-shift";
 
 const databaseUrl = process.env.DATABASE_URL ?? "";
@@ -223,4 +223,81 @@ test("pressing complete twice saves one invoice, and invoices cannot be refunded
     transitionOrder({ orderId: one.orderId, toStatus: "refunded", actorUserId: staffId }),
     /cannot be refunded or cancelled here/,
   );
+});
+
+test("pickup and delivery go to the pack desk, and stock is taken once at the till", async () => {
+  const productId = await tieredProduct(80);
+  const customerId = await customer({ creditLimit: 5000, paymentTermsDays: 14 });
+  const pickup = await sell({
+    customerId,
+    lines: [{ productId, variantId: null, quantity: 10 }],
+    expectedTotal: 850,
+    paidNow: 0,
+    fulfilment: "pickup",
+    pickupNote: "Kofi collects",
+  });
+  assert.equal(pickup.fulfilment, "pickup");
+  assert.equal(await onHand(productId), 70);
+  const pickupOrder = (
+    await query<{ status: string; delivery_method: string; delivery_instructions: string }>(sql`
+      SELECT status, delivery_method, delivery_instructions FROM orders WHERE id = ${pickup.orderId}
+    `)
+  ).rows[0];
+  assert.deepEqual(pickupOrder, { status: "paid", delivery_method: "collection", delivery_instructions: "Kofi collects" });
+  assert.equal((await listOrders({ packDesk: true })).some((order) => order.id === pickup.orderId), true);
+  const moves = await query(sql`SELECT source FROM inventory_movements WHERE order_id = ${pickup.orderId}`);
+  assert.equal(moves.rowCount, 1);
+
+  await assert.rejects(
+    sell({
+      customerId,
+      lines: [{ productId, variantId: null, quantity: 10 }],
+      expectedTotal: 850,
+      paidNow: 850,
+      fulfilment: "delivery",
+      delivery: { recipientName: "Ama" },
+    }),
+    /phone number/,
+  );
+  const delivery = await sell({
+    customerId,
+    lines: [{ productId, variantId: null, quantity: 10 }],
+    expectedTotal: 870,
+    paidNow: 200,
+    method: "momo",
+    reference: "DL-123456",
+    fulfilment: "delivery",
+    delivery: {
+      recipientName: "Ama Boateng",
+      recipientPhone: "0244000000",
+      addressLine1: "12 Ring Road",
+      city: "Accra",
+      fee: 20,
+      requestedDate: "2026-12-02",
+    },
+  });
+  assert.equal(delivery.total, 870);
+  assert.equal(delivery.onAccount, 670);
+  assert.equal(delivery.fulfilment, "delivery");
+  assert.equal(await onHand(productId), 60);
+  const saved = (
+    await query<{ status: string; shipping_amount: string; recipient_name: string; requested_delivery_on: string }>(sql`
+      SELECT status, shipping_amount::text, recipient_name, requested_delivery_on::text
+        FROM orders WHERE id = ${delivery.orderId}
+    `)
+  ).rows[0];
+  assert.equal(saved.status, "paid");
+  assert.equal(saved.shipping_amount, "20.00");
+  assert.equal(saved.recipient_name, "Ama Boateng");
+  assert.equal(saved.requested_delivery_on, "2026-12-02");
+  assert.equal((await listOrders({ packDesk: true })).some((order) => order.id === delivery.orderId), true);
+
+  const taken = await sell({
+    customerId,
+    lines: [{ productId, variantId: null, quantity: 10 }],
+    expectedTotal: 850,
+    paidNow: 850,
+  });
+  assert.equal(taken.fulfilment, "take_now");
+  assert.equal((await listOrders({ packDesk: true })).some((order) => order.id === taken.orderId), false);
 });

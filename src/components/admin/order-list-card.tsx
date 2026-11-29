@@ -43,6 +43,7 @@ export function OrderListCard({ order, canWrite }: { order: OrderListItem; canWr
         <StatusPill value={order.status} tone={orderTone(order.status)} />
         <StatusPill value={order.paymentStatus} tone={paymentTone(order.paymentStatus)} label={paymentLabel(order.paymentStatus)} />
         <StatusPill value={collection ? "Collection" : "Delivery"} tone="neutral" label={collection ? "Collection" : "Delivery"} />
+        {order.channel === "pos_wholesale" ? <StatusPill value="wholesale" tone="neutral" label="Wholesale" /> : null}
       </div>
 
       <section>

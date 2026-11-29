@@ -94,8 +94,17 @@ export function planAllocation(
   return { allocations, leftover: remaining / 100 };
 }
 
-export function paymentStatusFor(total: number, amountPaid: number): "unpaid" | "partially_paid" | "paid" {
-  if (cents(amountPaid) >= cents(total)) return "paid";
+export function amountOutstanding(total: number, amountPaid: number, returnedValue = 0) {
+  return Math.max(0, (cents(total) - cents(returnedValue) - cents(amountPaid)) / 100);
+}
+
+export function paymentStatusFor(
+  total: number,
+  amountPaid: number,
+  returnedValue = 0,
+): "unpaid" | "partially_paid" | "paid" {
+  const bill = Math.max(0, cents(total) - cents(returnedValue));
+  if (cents(amountPaid) >= bill) return "paid";
   return cents(amountPaid) > 0 ? "partially_paid" : "unpaid";
 }
 

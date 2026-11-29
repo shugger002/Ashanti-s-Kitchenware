@@ -13,6 +13,7 @@ import {
   paymentMethodLabel,
   type PaymentMethod,
 } from "@/lib/wholesale-credit";
+import { FULFILMENT_LABEL, WHOLESALE_FULFILMENTS, type WholesaleFulfilment } from "@/lib/wholesale-fulfilment";
 import { formatGhs } from "@/lib/money";
 import { buttonClass } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
@@ -140,6 +141,16 @@ export type WholesalePaymentState = {
   method: PaymentMethod;
   tendered: string;
   reference: string;
+  fulfilment: WholesaleFulfilment;
+  pickupNote: string;
+  recipientName: string;
+  recipientPhone: string;
+  addressLine1: string;
+  city: string;
+  region: string;
+  instructions: string;
+  requestedDate: string;
+  fee: string;
 };
 
 /** What the wholesale payment form would do, and whether the sale may go ahead. */
@@ -165,6 +176,12 @@ export function wholesalePlan(customer: TillCustomer | null, total: number, stat
   else if (paidNow > 0 && state.method === "cash" && change < 0) paymentProblem = "The cash taken is less than the amount paid now.";
   else if (paidNow > 0 && state.method !== "cash" && state.reference.trim().length < 4) {
     paymentProblem = state.method === "cheque" ? "Enter the cheque number." : "Enter the transaction ID or approval code.";
+  } else if (state.fulfilment === "delivery") {
+    const fee = state.fee.trim() === "" ? 0 : Number(state.fee);
+    if (!state.recipientName.trim() || state.recipientPhone.replace(/\D/g, "").length < 9) {
+      paymentProblem = "Enter who receives the delivery, and a phone number.";
+    } else if (!state.addressLine1.trim() || !state.city.trim()) paymentProblem = "Enter the delivery street and city.";
+    else if (!Number.isFinite(fee) || fee < 0) paymentProblem = "Enter the delivery fee, or 0.";
   }
   return { paidNow: validPaid ? paidNow : 0, onAccount, change: Math.max(0, change), problems, paymentProblem };
 }
@@ -185,6 +202,109 @@ export function WholesalePayment({
   const termsDays = customer?.paymentTermsDays ?? 0;
   return (
     <div className="mt-4 space-y-3">
+      <label className="block text-sm">
+        How the goods go out
+        <select
+          value={state.fulfilment}
+          onChange={(event) => onChange({ ...state, fulfilment: event.target.value as WholesaleFulfilment })}
+          className="input mt-1 h-12 min-h-12"
+        >
+          {WHOLESALE_FULFILMENTS.map((option) => (
+            <option key={option} value={option}>
+              {FULFILMENT_LABEL[option]}
+            </option>
+          ))}
+        </select>
+      </label>
+      {state.fulfilment === "pickup" ? (
+        <label className="block text-sm">
+          Who is collecting, if not the account
+          <input
+            value={state.pickupNote}
+            onChange={(event) => onChange({ ...state, pickupNote: event.target.value })}
+            className="input mt-1 h-12 min-h-12"
+          />
+        </label>
+      ) : null}
+      {state.fulfilment === "delivery" ? (
+        <div className="space-y-3">
+          <label className="block text-sm">
+            Who receives it
+            <input
+              value={state.recipientName}
+              onChange={(event) => onChange({ ...state, recipientName: event.target.value })}
+              className="input mt-1 h-12 min-h-12"
+            />
+          </label>
+          <label className="block text-sm">
+            Their phone
+            <input
+              value={state.recipientPhone}
+              onChange={(event) => onChange({ ...state, recipientPhone: event.target.value })}
+              inputMode="tel"
+              className="input mt-1 h-12 min-h-12"
+            />
+          </label>
+          <label className="block text-sm">
+            Street
+            <input
+              value={state.addressLine1}
+              onChange={(event) => onChange({ ...state, addressLine1: event.target.value })}
+              className="input mt-1 h-12 min-h-12"
+            />
+          </label>
+          <div className="grid grid-cols-2 gap-2">
+            <label className="block text-sm">
+              City
+              <input
+                value={state.city}
+                onChange={(event) => onChange({ ...state, city: event.target.value })}
+                className="input mt-1 h-12 min-h-12"
+              />
+            </label>
+            <label className="block text-sm">
+              Region
+              <input
+                value={state.region}
+                onChange={(event) => onChange({ ...state, region: event.target.value })}
+                className="input mt-1 h-12 min-h-12"
+              />
+            </label>
+          </div>
+          <label className="block text-sm">
+            Delivery date
+            <input
+              type="date"
+              value={state.requestedDate}
+              onChange={(event) => onChange({ ...state, requestedDate: event.target.value })}
+              className="input mt-1 h-12 min-h-12"
+            />
+          </label>
+          <label className="block text-sm">
+            Delivery fee (GH₵)
+            <input
+              type="number"
+              inputMode="decimal"
+              step="0.01"
+              min="0"
+              value={state.fee}
+              onChange={(event) => onChange({ ...state, fee: event.target.value })}
+              className="input mt-1 h-12 min-h-12 tabular-nums"
+            />
+          </label>
+          <label className="block text-sm">
+            Instructions
+            <input
+              value={state.instructions}
+              onChange={(event) => onChange({ ...state, instructions: event.target.value })}
+              className="input mt-1 h-12 min-h-12"
+            />
+          </label>
+        </div>
+      ) : null}
+      {state.fulfilment !== "take_now" ? (
+        <p className="text-sm text-muted">Stock comes off the shelf now. The pack desk does not take it again.</p>
+      ) : null}
       <div>
         <label htmlFor="till-paid-now" className="block text-sm">
           Paying now (GH₵)
@@ -324,6 +444,11 @@ export function WholesaleDone({
       </dl>
       <p className="text-sm">
         {sale.itemCount} {sale.itemCount === 1 ? "item" : "items"}
+        {sale.fulfilment === "take_now" ? null : (
+          <span className="block">
+            {sale.fulfilment === "pickup" ? "Shop pickup. It is on the pack desk." : "Bulk delivery. It is on the pack desk."}
+          </span>
+        )}
         {sale.duplicate ? <span className="block text-muted">This sale was already saved, so it was not added twice.</span> : null}
       </p>
       <div className="flex flex-col gap-2">

@@ -155,11 +155,11 @@ export async function getShiftSummary(shiftId: string): Promise<ShiftSummary | n
        ORDER BY sum(amount) DESC
     `),
     query<{ sales: string; total: string; voids: string; void_total: string; on_account: string }>(sql`
-      SELECT count(*) FILTER (WHERE status <> 'cancelled')::text AS sales,
-             COALESCE(sum(total) FILTER (WHERE status <> 'cancelled'), 0)::text AS total,
+      SELECT count(*) FILTER (WHERE status NOT IN ('cancelled', 'refunded'))::text AS sales,
+             COALESCE(sum(total) FILTER (WHERE status NOT IN ('cancelled', 'refunded')), 0)::text AS total,
              count(*) FILTER (WHERE status = 'cancelled')::text AS voids,
              COALESCE(sum(total) FILTER (WHERE status = 'cancelled'), 0)::text AS void_total,
-             COALESCE(sum(total - amount_paid) FILTER (WHERE status <> 'cancelled' AND channel = 'pos_wholesale'), 0)::text AS on_account
+             COALESCE(sum(GREATEST(0, total - returned_value - amount_paid)) FILTER (WHERE status NOT IN ('cancelled', 'refunded') AND channel = 'pos_wholesale'), 0)::text AS on_account
         FROM orders
        WHERE shift_id = ${shiftId}
     `),
@@ -263,8 +263,8 @@ export async function listShifts(filter: { status?: "open" | "closed" | "all"; l
   }>(sql`
     SELECT s.id, s.status, u.full_name AS cashier_name, s.opened_at, s.closed_at, s.opening_float::text,
            s.expected_cash::text, s.counted_cash::text, s.variance::text,
-           (SELECT count(*) FROM orders o WHERE o.shift_id = s.id AND o.status <> 'cancelled')::text AS sales,
-           (SELECT COALESCE(sum(o.total), 0) FROM orders o WHERE o.shift_id = s.id AND o.status <> 'cancelled')::text AS total
+           (SELECT count(*) FROM orders o WHERE o.shift_id = s.id AND o.status NOT IN ('cancelled', 'refunded'))::text AS sales,
+           (SELECT COALESCE(sum(o.total), 0) FROM orders o WHERE o.shift_id = s.id AND o.status NOT IN ('cancelled', 'refunded'))::text AS total
       FROM shifts s
       JOIN users u ON u.id = s.cashier_user_id
      WHERE ${status === "all" ? sql`TRUE` : sql`s.status = ${status}`}
@@ -284,6 +284,92 @@ export async function listShifts(filter: { status?: "open" | "closed" | "all"; l
     salesCount: Number(row.sales),
     salesTotal: parseMoney(row.total),
   }));
+}
+
+async function payOutOfShift(
+  db: Db,
+  input: { shiftId: string; openingFloat: number; actorUserId: string; amount: number; reason: string },
+) {
+  const available = await expectedCash(db, input.shiftId, input.openingFloat);
+  if (input.amount > available) throw new ShiftError(`There should only be ${available.toFixed(2)} in the drawer.`);
+  const inserted = await db.query<{ id: string }>(sql`
+    INSERT INTO cash_movements (shift_id, kind, amount, reason, actor_user_id)
+    VALUES (${input.shiftId}, 'pay_out', ${input.amount}, ${input.reason}, ${input.actorUserId})
+    RETURNING id
+  `);
+  await writeAuditLog(
+    {
+      actorUserId: input.actorUserId,
+      action: "shift.pay_out",
+      entityType: "shift",
+      entityId: input.shiftId,
+      metadata: { amount: input.amount, reason: input.reason, refund: true },
+    },
+    db,
+  );
+  return { shiftId: input.shiftId, movementId: inserted.rows[0]!.id };
+}
+
+function cleanPayOut(amount: number, reason: string) {
+  const cash = money(amount);
+  if (!(cash > 0)) throw new ShiftError("Enter the amount of cash going back.");
+  const why = String(reason ?? "").trim().slice(0, 300);
+  if (why.length < 3) throw new ShiftError("Say what the cash is for.");
+  return { cash, why };
+}
+
+/**
+ * Cash handed back for a refund, taken from the actor's open till.
+ * The caller is already inside a transaction. A return approval covers this, so it does not ask again.
+ */
+export async function payOutFromOpenShift(
+  db: Db,
+  input: { actorUserId: string; amount: number; reason: string },
+): Promise<{ shiftId: string; movementId: string }> {
+  const { cash, why } = cleanPayOut(input.amount, input.reason);
+  const found = await db.query<{ id: string; opening_float: string }>(sql`
+    SELECT id, opening_float::text FROM shifts
+     WHERE cashier_user_id = ${input.actorUserId} AND status = 'open'
+     FOR UPDATE
+  `);
+  const shift = found.rows[0];
+  if (!shift) throw new ShiftError("Open the till before handing cash back.");
+  return payOutOfShift(db, {
+    shiftId: shift.id,
+    openingFloat: parseMoney(shift.opening_float),
+    actorUserId: input.actorUserId,
+    amount: cash,
+    reason: why,
+  });
+}
+
+/**
+ * Cash handed back for a return. If the sale's own till is still open, the cash leaves that drawer.
+ * Otherwise it leaves the till that is open now.
+ */
+export async function payCashRefund(
+  db: Db,
+  input: { orderId: string; actorUserId: string; amount: number; reason: string },
+): Promise<{ shiftId: string; movementId: string }> {
+  const { cash, why } = cleanPayOut(input.amount, input.reason);
+  const saleShift = await db.query<{ id: string; opening_float: string }>(sql`
+    SELECT s.id, s.opening_float::text
+      FROM payments p
+      JOIN shifts s ON s.id = p.shift_id
+     WHERE p.order_id = ${input.orderId} AND p.method = 'cash' AND p.status = 'successful' AND s.status = 'open'
+     ORDER BY p.created_at DESC
+     LIMIT 1
+     FOR UPDATE OF s
+  `);
+  const shift = saleShift.rows[0];
+  if (!shift) return payOutFromOpenShift(db, { actorUserId: input.actorUserId, amount: cash, reason: why });
+  return payOutOfShift(db, {
+    shiftId: shift.id,
+    openingFloat: parseMoney(shift.opening_float),
+    actorUserId: input.actorUserId,
+    amount: cash,
+    reason: why,
+  });
 }
 
 /** Pay-outs take cash out of the drawer, so a cashier needs a manager's approval for them. */

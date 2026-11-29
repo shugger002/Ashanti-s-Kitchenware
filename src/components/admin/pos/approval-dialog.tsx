@@ -16,7 +16,7 @@ export function ApprovalDialog({
   onApproved,
   onClose,
 }: {
-  kind: "price_override" | "discount" | "void" | "cash_out";
+  kind: "price_override" | "discount" | "void" | "cash_out" | "refund";
   title: string;
   details: React.ReactNode;
   metadata: Record<string, string | number | boolean | null>;

@@ -5,6 +5,8 @@ import { requirePermission } from "@/server/auth/authorize";
 import { hasPermission } from "@/server/auth/types";
 import { getOrderById, ORDER_TRANSITIONS } from "@/server/orders/service";
 import { addOrderNoteAction, capturePaymentAction, transitionOrderAction } from "@/app/admin/orders/actions";
+import { OrderReturnForm } from "@/components/admin/order-return-form";
+import { listOrderReturns, listReturnableLines } from "@/server/orders/returns";
 import { syncMoolreOrder, type MoolreDeskState } from "@/server/payments/moolre-sync";
 import { formatGhs } from "@/lib/money";
 import { formatAccraWhen } from "@/lib/accra-time";
@@ -43,7 +45,12 @@ function moolreNote(state: MoolreDeskState) {
   return "";
 }
 
-function nextStepHint(status: string, method: string) {
+function nextStepHint(status: string, method: string, channel: string) {
+  if (channel === "pos_wholesale" && (status === "paid" || status === "packing")) {
+    return method === "collection"
+      ? "Wholesale pickup. Pack it, then mark it ready at the shop. What they still owe stays on the account. Packing does not take stock again."
+      : "Wholesale delivery. Pack it, then send it out. What they still owe stays on the account. Packing does not take stock again.";
+  }
   if (status === "pending_payment") {
     return "Waiting for payment. Use Mark as paid below once you can see the money. Unpaid orders free their stock after 2 hours.";
   }
@@ -78,7 +85,7 @@ export default async function AdminOrderDetailPage({
   const canCapture = hasPermission(user.roles, "payments.capture");
   const { id } = await params;
   const moolre = await syncMoolreOrder(id);
-  const data = await getOrderById(id);
+  const [data, returnLines, orderReturns] = await Promise.all([getOrderById(id), listReturnableLines(id), listOrderReturns(id)]);
   if (!data) notFound();
   const order = data.order;
   const status = text(order.status);
@@ -107,6 +114,13 @@ export default async function AdminOrderDetailPage({
     return false;
   });
   const canTakePayment = canCapture && paymentStatus !== "paid" && status === "pending_payment";
+  const canRefund = canCapture || hasPermission(user.roles, "pos.approve");
+  const canReturn = canWrite && !["pending_payment", "cancelled", "refunded"].includes(status);
+  const returnedValue = Number(order.returned_value ?? 0);
+  const stillOwed =
+    status === "refunded" || status === "cancelled"
+      ? 0
+      : Math.max(0, Number(order.total) - returnedValue - Number(order.amount_paid));
   const primaryStep = forward[0];
   const laterSteps = forward.slice(1);
   const waDigits = ghanaInternationalMsisdn(text(order.phone));
@@ -159,7 +173,7 @@ export default async function AdminOrderDetailPage({
 
       {canWrite && forward.length + danger.length > 0 ? (
         <form action={transitionOrderAction} className="max-w-xl print:hidden">
-          <AdminSection title="Next step" hint={nextStepHint(status, method)}>
+          <AdminSection title="Next step" hint={nextStepHint(status, method, channel)}>
             <input type="hidden" name="orderId" value={id} />
             {error ? (
               <p className="mb-4 border border-accent/30 bg-accent/10 px-4 py-3 text-sm text-accent" role="alert">
@@ -264,13 +278,17 @@ export default async function AdminOrderDetailPage({
                   <dt className="text-muted">Paid</dt>
                   <dd className="tabular-nums">{money(order.amount_paid)}</dd>
                 </div>
+                {returnedValue > 0 ? (
+                  <div className="flex justify-between gap-3">
+                    <dt className="text-muted">Returned</dt>
+                    <dd className="tabular-nums">{money(returnedValue)}</dd>
+                  </div>
+                ) : null}
                 <div className="flex justify-between gap-3">
                   <dt className="text-muted">Still owed</dt>
-                  <dd className={`tabular-nums ${Number(order.total) > Number(order.amount_paid) ? "text-accent" : ""}`}>
-                    {money(Math.max(0, Number(order.total) - Number(order.amount_paid)))}
-                  </dd>
+                  <dd className={`tabular-nums ${stillOwed > 0 ? "text-accent" : ""}`}>{money(stillOwed)}</dd>
                 </div>
-                {order.due_date && Number(order.total) > Number(order.amount_paid) ? (
+                {order.due_date && stillOwed > 0 ? (
                   <div className="flex justify-between gap-3">
                     <dt className="text-muted">Due</dt>
                     <dd>
@@ -298,7 +316,7 @@ export default async function AdminOrderDetailPage({
               {wholesaleId ? (
                 <div className="mt-4 flex flex-col gap-2">
                   <Link href={`/admin/wholesale/${wholesaleId}#payment`} className={adminButton()}>
-                    {Number(order.total) > Number(order.amount_paid) ? "Take a payment" : "Customer account"}
+                    {stillOwed > 0 ? "Take a payment" : "Customer account"}
                   </Link>
                 </div>
               ) : null}
@@ -463,8 +481,25 @@ export default async function AdminOrderDetailPage({
                 <dt>Total</dt>
                 <dd className="font-serif tabular-nums">{money(order.total)}</dd>
               </div>
+              {returnedValue > 0 ? (
+                <div className="flex justify-between">
+                  <dt className="text-muted">Returned</dt>
+                  <dd className="font-serif tabular-nums">{money(returnedValue)}</dd>
+                </div>
+              ) : null}
             </dl>
           </AdminSection>
+
+          {canReturn || orderReturns.length > 0 ? (
+            <OrderReturnForm
+              orderId={id}
+              lines={canReturn ? returnLines : []}
+              returns={orderReturns}
+              canRefund={canRefund}
+              wholesale={channel === "pos_wholesale"}
+              error={error}
+            />
+          ) : null}
 
           <AdminSection title="Customer">
             <dl className="space-y-3 text-sm">
@@ -502,6 +537,21 @@ export default async function AdminOrderDetailPage({
                   {method === "collection" ? "Collect at the Accra shop." : address || "No street address on this order."}
                 </dd>
               </div>
+              {text(order.recipient_name) ? (
+                <div>
+                  <dt className="text-[11px] font-medium uppercase tracking-[0.14em] text-muted">Receives it</dt>
+                  <dd className="mt-0.5">
+                    {text(order.recipient_name)}
+                    {text(order.recipient_phone) ? ` · ${text(order.recipient_phone)}` : ""}
+                  </dd>
+                </div>
+              ) : null}
+              {text(order.requested_delivery_on) ? (
+                <div>
+                  <dt className="text-[11px] font-medium uppercase tracking-[0.14em] text-muted">Asked for</dt>
+                  <dd className="mt-0.5">{text(order.requested_delivery_on).slice(0, 10)}</dd>
+                </div>
+              ) : null}
               {text(order.delivery_instructions) ? (
                 <div>
                   <dt className="text-[11px] font-medium uppercase tracking-[0.14em] text-muted">Note on the order</dt>

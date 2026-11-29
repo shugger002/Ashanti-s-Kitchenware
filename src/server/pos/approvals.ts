@@ -6,7 +6,7 @@ import { LOGIN_LOCK_MESSAGE, clearUserLoginLockout, isAccountLocked, registerUse
 import { writeAuditLog } from "@/server/auth/audit";
 import { hasPermission } from "@/server/auth/types";
 
-export const APPROVAL_KINDS = ["price_override", "discount", "void", "cash_out"] as const;
+export const APPROVAL_KINDS = ["price_override", "discount", "void", "cash_out", "refund"] as const;
 export type ApprovalKind = (typeof APPROVAL_KINDS)[number];
 
 /** How long a manager's approval can wait at the till before it has to be given again. */

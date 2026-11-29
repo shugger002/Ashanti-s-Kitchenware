@@ -1,6 +1,7 @@
 import { parseMoney } from "@/lib/money";
 import { isUuid } from "@/lib/utils";
 import {
+  amountOutstanding,
   checkCredit,
   CreditError,
   CUSTOMER_STATUSES,
@@ -19,13 +20,13 @@ import { likeContains, sql, sqlAnd, type SqlQuery } from "@/server/db/sql";
 import { writeAuditLog } from "@/server/auth/audit";
 
 /** Orders that still count against a customer: not cancelled or refunded, and not fully paid. */
-const OPEN_INVOICE = sql`o.status NOT IN ('cancelled', 'refunded') AND o.amount_paid < o.total`;
+const OPEN_INVOICE = sql`o.status NOT IN ('cancelled', 'refunded') AND (o.amount_paid + o.returned_value) < o.total`;
 
 const BALANCE_JOINS = sql`
   LEFT JOIN LATERAL (
-    SELECT COALESCE(SUM(o.total - o.amount_paid), 0) AS owed,
+    SELECT COALESCE(SUM(GREATEST(0, o.total - o.returned_value - o.amount_paid)), 0) AS owed,
            COUNT(*) FILTER (WHERE o.due_date < current_date) AS overdue_count,
-           COALESCE(SUM(o.total - o.amount_paid) FILTER (WHERE o.due_date < current_date), 0) AS overdue_amount
+           COALESCE(SUM(GREATEST(0, o.total - o.returned_value - o.amount_paid)) FILTER (WHERE o.due_date < current_date), 0) AS overdue_amount
       FROM orders o
      WHERE o.wholesale_customer_id = c.id AND ${OPEN_INVOICE}
   ) bal ON TRUE
@@ -215,13 +216,15 @@ export async function getWholesaleCustomer(id: string): Promise<WholesaleCustome
       invoice_number: string | null;
       total: string;
       amount_paid: string;
+      returned_value: string;
       due_date: string | null;
       overdue: boolean;
       created_at: string;
       status: string;
       payment_status: string;
     }>(sql`
-      SELECT o.id, o.public_ref, o.invoice_number, o.total::text, o.amount_paid::text, o.due_date::text,
+      SELECT o.id, o.public_ref, o.invoice_number, o.total::text, o.amount_paid::text, o.returned_value::text,
+             o.due_date::text,
              COALESCE(o.due_date < current_date, FALSE) AS overdue, o.created_at::text, o.status, o.payment_status
         FROM orders o
        WHERE o.wholesale_customer_id = ${id}
@@ -268,16 +271,18 @@ export async function getWholesaleCustomer(id: string): Promise<WholesaleCustome
     invoices: invoices.rows.map((invoice) => {
       const total = parseMoney(invoice.total);
       const amountPaid = parseMoney(invoice.amount_paid);
+      const returnedValue = parseMoney(invoice.returned_value);
       const closed = invoice.status === "cancelled" || invoice.status === "refunded";
+      const outstanding = closed ? 0 : amountOutstanding(total, amountPaid, returnedValue);
       return {
         orderId: invoice.id,
         ref: invoice.public_ref,
         invoiceNumber: invoice.invoice_number,
         total,
         amountPaid,
-        outstanding: closed ? 0 : parseMoney(total - amountPaid),
+        outstanding,
         dueDate: invoice.due_date,
-        overdue: !closed && invoice.overdue && amountPaid < total,
+        overdue: !closed && invoice.overdue && outstanding > 0,
         createdAt: invoice.created_at,
         status: invoice.status,
         paymentStatus: invoice.payment_status,
@@ -490,8 +495,15 @@ export async function updateCreditTerms(
 }
 
 async function lockOpenInvoices(db: Db, customerId: string) {
-  const result = await db.query<{ id: string; total: string; amount_paid: string; due_date: string | null; created_at: string }>(sql`
-    SELECT o.id, o.total::text, o.amount_paid::text, o.due_date::text, o.created_at::text
+  const result = await db.query<{
+    id: string;
+    total: string;
+    amount_paid: string;
+    returned_value: string;
+    due_date: string | null;
+    created_at: string;
+  }>(sql`
+    SELECT o.id, o.total::text, o.amount_paid::text, o.returned_value::text, o.due_date::text, o.created_at::text
       FROM orders o
      WHERE o.wholesale_customer_id = ${customerId} AND ${OPEN_INVOICE}
      ORDER BY o.created_at
@@ -500,7 +512,7 @@ async function lockOpenInvoices(db: Db, customerId: string) {
   return result.rows.map(
     (row): OpenInvoice => ({
       orderId: row.id,
-      outstanding: parseMoney(parseMoney(row.total) - parseMoney(row.amount_paid)),
+      outstanding: amountOutstanding(parseMoney(row.total), parseMoney(row.amount_paid), parseMoney(row.returned_value)),
       dueDate: row.due_date,
       createdAt: row.created_at,
     }),
@@ -520,15 +532,15 @@ export async function allocatePayment(db: Db, paymentId: string, allocations: Al
 }
 
 async function adjustAmountPaid(db: Db, orderId: string, delta: number) {
-  const updated = await db.query<{ total: string; amount_paid: string }>(sql`
+  const updated = await db.query<{ total: string; amount_paid: string; returned_value: string }>(sql`
     UPDATE orders
        SET amount_paid = GREATEST(0, amount_paid + ${delta}), updated_at = now()
      WHERE id = ${orderId}
-     RETURNING total::text, amount_paid::text
+     RETURNING total::text, amount_paid::text, returned_value::text
   `);
   const row = updated.rows[0];
   if (!row) return;
-  const status = paymentStatusFor(parseMoney(row.total), parseMoney(row.amount_paid));
+  const status = paymentStatusFor(parseMoney(row.total), parseMoney(row.amount_paid), parseMoney(row.returned_value));
   await db.query(sql`
     UPDATE orders SET payment_status = ${status}
      WHERE id = ${orderId} AND payment_status NOT IN ('refunded') AND payment_status <> ${status}

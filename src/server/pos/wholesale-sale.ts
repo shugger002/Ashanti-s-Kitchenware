@@ -19,6 +19,11 @@ import { quoteBasket } from "@/server/wholesale/pricing";
 import { allocatePayment, applyUnappliedCredit, lockCustomerCredit } from "@/server/wholesale/customers";
 import { TillError } from "@/server/pos/sale";
 import { requireOpenShift, ShiftError } from "@/server/pos/shifts";
+import {
+  cleanFulfilment,
+  type WholesaleDeliveryInput,
+  type WholesaleFulfilment,
+} from "@/lib/wholesale-fulfilment";
 
 export type WholesaleSaleInput = {
   customerId: string;
@@ -30,6 +35,10 @@ export type WholesaleSaleInput = {
   reference?: string | null;
   idempotencyKey: string;
   expectedTotal: number;
+  /** Taken now leaves with the customer. Pickup and delivery go to the pack desk. Stock is taken once here. */
+  fulfilment?: WholesaleFulfilment | null;
+  pickupNote?: string | null;
+  delivery?: WholesaleDeliveryInput | null;
 };
 
 export type WholesaleSale = {
@@ -47,6 +56,7 @@ export type WholesaleSale = {
   method: PaymentMethod | null;
   change: number;
   itemCount: number;
+  fulfilment: WholesaleFulfilment;
   duplicate: boolean;
 };
 
@@ -77,6 +87,8 @@ async function existingSale(db: Db, key: string): Promise<WholesaleSale | null> 
     wholesale_customer_id: string | null;
     business_name: string | null;
     channel: string;
+    status: string;
+    delivery_method: string;
     total: string;
     due_date: string | null;
     method: string | null;
@@ -86,7 +98,8 @@ async function existingSale(db: Db, key: string): Promise<WholesaleSale | null> 
     savings: string;
   }>(sql`
     SELECT o.id, o.invoice_number, o.public_ref, o.receipt_token, o.wholesale_customer_id, c.business_name,
-           o.channel, o.total::text, o.due_date::text, p.method, p.amount::text AS paid_now, p.change_given::text,
+           o.channel, o.status, o.delivery_method, o.total::text, o.due_date::text,
+           p.method, p.amount::text AS paid_now, p.change_given::text,
            (SELECT COALESCE(SUM(quantity), 0)::text FROM order_items WHERE order_id = o.id) AS items,
            (SELECT COALESCE(SUM(GREATEST(retail_unit_price - unit_price, 0) * quantity), 0)::text
               FROM order_items WHERE order_id = o.id) AS savings
@@ -115,6 +128,7 @@ async function existingSale(db: Db, key: string): Promise<WholesaleSale | null> 
     method: (row.method as PaymentMethod | null) ?? null,
     change: row.change_given == null ? 0 : parseMoney(row.change_given),
     itemCount: Number(row.items),
+    fulfilment: row.delivery_method === "delivery" ? "delivery" : row.status === "collected" ? "take_now" : "pickup",
     duplicate: true,
   };
 }
@@ -133,6 +147,12 @@ export async function createWholesaleSale(input: WholesaleSaleInput, actorUserId
   const paidNowRequested = parseMoney(paidNowInput);
   let method: PaymentMethod | null = null;
   const reference = input.reference?.trim().slice(0, 120) || null;
+  let fulfilment;
+  try {
+    fulfilment = cleanFulfilment(input);
+  } catch (error) {
+    throw new TillError(error instanceof Error ? error.message : "Check how the goods are going out.");
+  }
   if (paidNowRequested > 0) {
     if (!(PAYMENT_METHODS as readonly string[]).includes(String(input.method))) throw new TillError("Pick how they are paying.");
     method = input.method as PaymentMethod;
@@ -154,7 +174,8 @@ export async function createWholesaleSale(input: WholesaleSaleInput, actorUserId
 
       const shiftId = await requireOpenShift(db, actorUserId);
       const priced = await quoteBasket("wholesale", lines, db);
-      const total = priced.subtotal;
+      const fee = fulfilment.fee;
+      const total = parseMoney(priced.subtotal + fee);
       if (Math.round(total * 100) !== Math.round(Number(input.expectedTotal) * 100)) {
         throw new TillError(`Prices changed while you were selling. The total is now GH₵${total.toFixed(2)}. Check it with the customer.`);
       }
@@ -190,13 +211,30 @@ export async function createWholesaleSale(input: WholesaleSaleInput, actorUserId
         sql`SELECT phone, email FROM wholesale_customers WHERE id = ${input.customerId}`,
       );
 
+      const walkOut = fulfilment.fulfilment === "take_now";
+      const delivery = fulfilment.delivery;
+      const orderStatus = walkOut ? "collected" : "paid";
+      const deliveryMethod = fulfilment.fulfilment === "delivery" ? "delivery" : "collection";
+      const historyNote = walkOut
+        ? onAccount > 0
+          ? `Wholesale sale at the till. GH₵${onAccount.toFixed(2)} on account.`
+          : "Wholesale sale at the till."
+        : fulfilment.fulfilment === "pickup"
+          ? "Wholesale pickup. Pack it, then it waits at the shop. Stock is already off the shelf."
+          : "Wholesale delivery. Pack it, then send it out. Stock is already off the shelf.";
       await db.query(sql`
         INSERT INTO orders (id, public_ref, full_name, phone, email, delivery_method, status, payment_status, subtotal,
                             shipping_amount, total, idempotency_key, channel, wholesale_customer_id, cashier_user_id,
-                            shift_id, amount_paid, due_date, invoice_number, receipt_token)
-        VALUES (${orderId}, ${ref}, ${credit.customer.businessName}, ${customer.rows[0]?.phone ?? ""},
-                ${customer.rows[0]?.email ?? null}, 'collection', 'collected', 'unpaid', ${total}, 0, ${total}, ${key},
-                'pos_wholesale', ${input.customerId}, ${actorUserId}, ${shiftId}, 0, ${dueDate}, ${invoiceNumber}, ${receiptToken})
+                            shift_id, amount_paid, due_date, invoice_number, receipt_token,
+                            address_line1, address_line2, city, region, delivery_instructions,
+                            recipient_name, recipient_phone, requested_delivery_on)
+        VALUES (${orderId}, ${ref}, ${credit.customer.businessName}, ${delivery?.recipientPhone ?? customer.rows[0]?.phone ?? ""},
+                ${customer.rows[0]?.email ?? null}, ${deliveryMethod}, ${orderStatus}, 'unpaid', ${priced.subtotal},
+                ${fee}, ${total}, ${key},
+                'pos_wholesale', ${input.customerId}, ${actorUserId}, ${shiftId}, 0, ${dueDate}, ${invoiceNumber}, ${receiptToken},
+                ${delivery?.addressLine1 ?? null}, ${delivery?.addressLine2 ?? null}, ${delivery?.city ?? null},
+                ${delivery?.region ?? null}, ${delivery?.instructions ?? fulfilment.pickupNote},
+                ${delivery?.recipientName ?? null}, ${delivery?.recipientPhone ?? null}, ${delivery?.requestedDate ?? null})
       `);
       for (const line of priced.lines) {
         await db.query(sql`
@@ -233,8 +271,7 @@ export async function createWholesaleSale(input: WholesaleSaleInput, actorUserId
       await db.query(sql`UPDATE orders SET payment_status = ${status} WHERE id = ${orderId}`);
       await db.query(sql`
         INSERT INTO order_status_history (order_id, from_status, to_status, actor_user_id, note)
-        VALUES (${orderId}, NULL, 'collected', ${actorUserId},
-                ${onAccount > 0 ? `Wholesale sale at the till. GH₵${onAccount.toFixed(2)} on account.` : "Wholesale sale at the till."})
+        VALUES (${orderId}, NULL, ${orderStatus}, ${actorUserId}, ${historyNote})
       `);
       await writeAuditLog(
         {
@@ -242,7 +279,7 @@ export async function createWholesaleSale(input: WholesaleSaleInput, actorUserId
           action: "pos.wholesale_sale",
           entityType: "order",
           entityId: orderId,
-          metadata: { customerId: input.customerId, invoiceNumber, total, paidNow, onAccount, method },
+          metadata: { customerId: input.customerId, invoiceNumber, total, paidNow, onAccount, method, fulfilment: fulfilment.fulfilment },
         },
         db,
       );
@@ -261,6 +298,7 @@ export async function createWholesaleSale(input: WholesaleSaleInput, actorUserId
         method,
         change,
         itemCount: priced.lines.reduce((sum, line) => sum + line.quantity, 0),
+        fulfilment: fulfilment.fulfilment,
         duplicate: false,
       };
     });
