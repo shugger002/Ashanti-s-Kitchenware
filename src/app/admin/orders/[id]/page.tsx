@@ -42,6 +42,12 @@ function moolreNote(state: MoolreDeskState) {
 }
 
 function nextStepHint(status: string, method: string) {
+  if (status === "pending_payment") {
+    return "Waiting for payment. Use Mark as paid below once you can see the money. Unpaid orders free their stock after 2 hours.";
+  }
+  if (status === "cancelled") {
+    return "This order was cancelled after it was paid and the stock had gone. Send the money back, then mark it refunded.";
+  }
   if (status === "paid") {
     return method === "collection"
       ? "Pack first. After that you can mark it ready at the shop, then collected. Mark refunded only after the money has gone back on MoMo or card."
@@ -91,10 +97,11 @@ export default async function AdminOrderDetailPage({
   const customerStep = customerTrackIndex(status);
   const pieceCount = data.items.reduce((sum, item) => sum + item.quantity, 0);
   const danger = allowed.filter((value) => {
-    if (value === "cancelled") return true;
-    if (value === "refunded") return canCapture;
+    if (value === "cancelled") return paymentStatus !== "paid";
+    if (value === "refunded") return canCapture && paymentStatus === "paid";
     return false;
   });
+  const canTakePayment = canCapture && paymentStatus !== "paid" && status === "pending_payment";
   const primaryStep = forward[0];
   const laterSteps = forward.slice(1);
   const waDigits = ghanaInternationalMsisdn(text(order.phone));
@@ -142,7 +149,7 @@ export default async function AdminOrderDetailPage({
         {waHref ? <OrderWhatsAppLink href={waHref} labeled /> : null}
       </div>
 
-      {canWrite && allowed.length > 0 ? (
+      {canWrite && forward.length + danger.length > 0 ? (
         <form action={transitionOrderAction} className="max-w-xl print:hidden">
           <AdminSection title="Next step" hint={nextStepHint(status, method)}>
             <input type="hidden" name="orderId" value={id} />
@@ -244,7 +251,7 @@ export default async function AdminOrderDetailPage({
             </AdminSection>
           ) : null}
 
-          {canCapture && paymentStatus !== "paid" ? (
+          {canTakePayment ? (
             <form action={capturePaymentAction}>
               <AdminSection
                 title="Mark as paid"

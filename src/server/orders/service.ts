@@ -4,17 +4,18 @@ import { writeAuditLog } from "@/server/auth/audit";
 import { hitRateLimit } from "@/server/auth/rate-limit";
 import { isUuid } from "@/lib/utils";
 import { restockPaidOrder } from "@/server/inventory/service";
+import { cancelUnpaidOrderTx } from "@/server/checkout/service";
 import { sendPackedOrderEmail, sendRefundedOrderEmail } from "@/server/notifications/order-mail";
 
 export const ORDER_TRANSITIONS: Record<string, string[]> = {
-  pending_payment: ["cancelled", "paid"],
+  pending_payment: ["cancelled"],
   paid: ["packing", "refunded"],
   packing: ["shipped", "ready_for_collection", "cancelled", "refunded"],
   shipped: ["delivered", "refunded"],
   ready_for_collection: ["collected", "cancelled", "refunded"],
   delivered: ["refunded"],
   collected: ["refunded"],
-  cancelled: [],
+  cancelled: ["refunded"],
   refunded: [],
 };
 
@@ -357,14 +358,37 @@ export async function transitionOrder(input: {
   trackingNumber?: string;
 }): Promise<void> {
   await withTransaction(async (db) => {
-    const current = await db.query<{ status: string }>(
-      sql`SELECT status FROM orders WHERE id = ${input.orderId} FOR UPDATE`,
+    const current = await db.query<{ status: string; payment_status: string }>(
+      sql`SELECT status, payment_status FROM orders WHERE id = ${input.orderId} FOR UPDATE`,
     );
     const from = current.rows[0]?.status;
+    const paymentStatus = current.rows[0]?.payment_status;
     if (!from) throw new Error("Order not found");
     const allowed = ORDER_TRANSITIONS[from] ?? [];
     if (!allowed.includes(input.toStatus)) {
       throw new Error(`Cannot move from ${from} to ${input.toStatus}`);
+    }
+    if (input.toStatus === "cancelled" && paymentStatus === "paid") {
+      throw new Error("This order is paid. Mark it refunded instead of cancelling.");
+    }
+    if (input.toStatus === "cancelled" && from === "pending_payment") {
+      await cancelUnpaidOrderTx(db, {
+        orderId: input.orderId,
+        fromStatus: from,
+        actorUserId: input.actorUserId,
+        note: input.note || "Cancelled",
+      });
+      await writeAuditLog(
+        {
+          actorUserId: input.actorUserId,
+          action: "order.transition",
+          entityType: "order",
+          entityId: input.orderId,
+          metadata: { from, to: input.toStatus },
+        },
+        db,
+      );
+      return;
     }
     await db.query(sql`UPDATE orders SET status = ${input.toStatus}, updated_at = now() WHERE id = ${input.orderId}`);
     await db.query(sql`

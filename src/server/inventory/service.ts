@@ -191,83 +191,122 @@ export async function lockAndReserve(
   return { inventoryId: row.id, unitAvailable: available };
 }
 
+/** Stock rows are always locked in id order, so two sales never wait on each other. */
+export async function lockStockForLines(db: Db, lines: { productId: string; variantId: string | null }[]) {
+  if (lines.length === 0) return;
+  await db.query(sql`
+    SELECT i.id FROM inventory i
+      JOIN unnest(${lines.map((line) => line.productId)}::uuid[], ${lines.map((line) => line.variantId)}::uuid[])
+        AS l(product_id, variant_id)
+        ON (l.variant_id IS NOT NULL AND i.variant_id = l.variant_id)
+        OR (l.variant_id IS NULL AND i.product_id = l.product_id AND i.variant_id IS NULL)
+     ORDER BY i.id
+     FOR UPDATE OF i
+  `);
+}
+
+/** Net reserved and sold units per stock row for one order, read from the movement ledger. */
+async function orderStockLedger(db: Db, orderId: string) {
+  const result = await db.query<{ inventory_id: string; reserved: string; sold: string }>(sql`
+    SELECT m.inventory_id,
+           COALESCE(sum(m.delta_reserved), 0)::text AS reserved,
+           COALESCE(-sum(m.delta_on_hand) FILTER (WHERE m.source IN ('sale', 'restock')), 0)::text AS sold
+      FROM inventory_movements m
+     WHERE m.order_id = ${orderId}
+     GROUP BY m.inventory_id
+     ORDER BY m.inventory_id
+  `);
+  return result.rows.map((row) => ({
+    inventoryId: row.inventory_id,
+    reserved: Number(row.reserved),
+    sold: Number(row.sold),
+  }));
+}
+
+async function lockRows(db: Db, ids: string[]) {
+  if (ids.length === 0) return;
+  await db.query(sql`SELECT id FROM inventory WHERE id = ANY(${ids}::uuid[]) ORDER BY id FOR UPDATE`);
+}
+
+export async function orderHoldsAllStock(db: Db, orderId: string): Promise<boolean> {
+  const ledger = await orderStockLedger(db, orderId);
+  const items = await db.query<{ quantity: string }>(
+    sql`SELECT COALESCE(sum(quantity), 0)::text AS quantity FROM order_items WHERE order_id = ${orderId}`,
+  );
+  return ledger.reduce((sum, row) => sum + row.reserved, 0) === Number(items.rows[0]?.quantity ?? 0);
+}
+
+/** Turns this order's reservation into a sale. Runs once per order: the ledger says what is still held. */
 export async function convertReservationToSale(
   db: Db,
   input: { orderId: string },
 ): Promise<void> {
-  const items = await db.query<{ product_id: string; variant_id: string | null; quantity: number }>(
-    sql`SELECT product_id, variant_id, quantity FROM order_items WHERE order_id = ${input.orderId}`,
-  );
-  for (const item of items.rows) {
-    const inv = item.variant_id
-      ? await db.query<{ id: string }>(sql`SELECT id FROM inventory WHERE variant_id = ${item.variant_id} FOR UPDATE`)
-      : await db.query<{ id: string }>(
-          sql`SELECT id FROM inventory WHERE product_id = ${item.product_id} AND variant_id IS NULL FOR UPDATE`,
-        );
-    const id = inv.rows[0]?.id;
-    if (!id) continue;
+  if (!(await orderHoldsAllStock(db, input.orderId))) {
+    throw new Error("This order no longer holds its stock. Reserve it again before marking it sold.");
+  }
+  const ledger = (await orderStockLedger(db, input.orderId)).filter((row) => row.reserved > 0);
+  await lockRows(db, ledger.map((row) => row.inventoryId));
+  for (const row of ledger) {
     await db.query(sql`
       UPDATE inventory
-       SET reserved = reserved - ${item.quantity}, on_hand = on_hand - ${item.quantity}, updated_at = now()
-       WHERE id = ${id}
+       SET reserved = reserved - ${row.reserved}, on_hand = on_hand - ${row.reserved}, updated_at = now()
+       WHERE id = ${row.inventoryId}
     `);
     await db.query(sql`
       INSERT INTO inventory_movements
          (inventory_id, delta_on_hand, delta_reserved, reason, source, order_id)
-       VALUES (${id}, ${-item.quantity}, ${-item.quantity}, 'Paid order', 'sale', ${input.orderId})
+       VALUES (${row.inventoryId}, ${-row.reserved}, ${-row.reserved}, 'Paid order', 'sale', ${input.orderId})
     `);
   }
 }
 
+/** Puts back only what this order actually took off the shelf. */
 export async function restockPaidOrder(
   db: Db,
   input: { orderId: string },
 ): Promise<void> {
-  const items = await db.query<{ product_id: string; variant_id: string | null; quantity: number }>(
-    sql`SELECT product_id, variant_id, quantity FROM order_items WHERE order_id = ${input.orderId}`,
-  );
-  for (const item of items.rows) {
-    const inv = item.variant_id
-      ? await db.query<{ id: string }>(sql`SELECT id FROM inventory WHERE variant_id = ${item.variant_id} FOR UPDATE`)
-      : await db.query<{ id: string }>(
-          sql`SELECT id FROM inventory WHERE product_id = ${item.product_id} AND variant_id IS NULL FOR UPDATE`,
-        );
-    const id = inv.rows[0]?.id;
-    if (!id) continue;
+  const ledger = (await orderStockLedger(db, input.orderId)).filter((row) => row.sold > 0);
+  await lockRows(db, ledger.map((row) => row.inventoryId));
+  for (const row of ledger) {
     await db.query(sql`
       UPDATE inventory
-       SET on_hand = on_hand + ${item.quantity}, updated_at = now()
-       WHERE id = ${id}
+       SET on_hand = on_hand + ${row.sold}, updated_at = now()
+       WHERE id = ${row.inventoryId}
     `);
     await db.query(sql`
       INSERT INTO inventory_movements
          (inventory_id, delta_on_hand, reason, source, order_id)
-       VALUES (${id}, ${item.quantity}, 'Refund restock', 'restock', ${input.orderId})
+       VALUES (${row.inventoryId}, ${row.sold}, 'Refund restock', 'restock', ${input.orderId})
     `);
   }
 }
 
+/** Frees whatever this order still holds. Safe to call twice. */
 export async function releaseReservation(
   db: Db,
   input: { orderId: string },
 ): Promise<void> {
-  const items = await db.query<{ product_id: string; variant_id: string | null; quantity: number }>(
-    sql`SELECT product_id, variant_id, quantity FROM order_items WHERE order_id = ${input.orderId}`,
-  );
-  for (const item of items.rows) {
-    const inv = item.variant_id
-      ? await db.query<{ id: string }>(sql`SELECT id FROM inventory WHERE variant_id = ${item.variant_id} FOR UPDATE`)
-      : await db.query<{ id: string }>(
-          sql`SELECT id FROM inventory WHERE product_id = ${item.product_id} AND variant_id IS NULL FOR UPDATE`,
-        );
-    const id = inv.rows[0]?.id;
-    if (!id) continue;
-    await db.query(sql`UPDATE inventory SET reserved = GREATEST(reserved - ${item.quantity}, 0), updated_at = now() WHERE id = ${id}`);
+  const ledger = (await orderStockLedger(db, input.orderId)).filter((row) => row.reserved > 0);
+  await lockRows(db, ledger.map((row) => row.inventoryId));
+  for (const row of ledger) {
+    await db.query(sql`UPDATE inventory SET reserved = GREATEST(reserved - ${row.reserved}, 0), updated_at = now() WHERE id = ${row.inventoryId}`);
     await db.query(sql`
       INSERT INTO inventory_movements
          (inventory_id, delta_reserved, reason, source, order_id)
-       VALUES (${id}, ${-item.quantity}, 'Reservation released', 'reservation_release', ${input.orderId})
+       VALUES (${row.inventoryId}, ${-row.reserved}, 'Reservation released', 'reservation_release', ${input.orderId})
     `);
+  }
+}
+
+/** Reserves an order's lines again, e.g. when money arrives after the order expired. */
+export async function reserveOrderLines(db: Db, input: { orderId: string }): Promise<void> {
+  const items = await db.query<{ product_id: string; variant_id: string | null; quantity: number }>(
+    sql`SELECT product_id, variant_id, quantity FROM order_items WHERE order_id = ${input.orderId}`,
+  );
+  const lines = items.rows.map((row) => ({ productId: row.product_id, variantId: row.variant_id, quantity: row.quantity }));
+  await lockStockForLines(db, lines);
+  for (const line of lines) {
+    await lockAndReserve(db, { ...line, orderId: input.orderId });
   }
 }
 

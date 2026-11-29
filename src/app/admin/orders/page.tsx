@@ -1,5 +1,5 @@
 import { requirePermission } from "@/server/auth/authorize";
-import { syncOpenMoolreOrders } from "@/server/payments/moolre-sync";
+import { refreshOpenOrders } from "@/server/checkout/expire";
 import { hasPermission } from "@/server/auth/types";
 import { countOrderGlance, listOrders, ORDER_TRANSITIONS, type OrderNeedFilter } from "@/server/orders/service";
 import { OrderListCard } from "@/components/admin/order-list-card";
@@ -37,7 +37,7 @@ export default async function AdminOrdersPage({
   const need: OrderNeedFilter | undefined =
     allStages || status || payment || searching ? undefined : needParam || "work";
   const user = await requirePermission("orders.read");
-  await syncOpenMoolreOrders();
+  await refreshOpenOrders();
   const [orders, glance] = await Promise.all([
     listOrders({
       q,

@@ -1,9 +1,16 @@
 import { randomBytes } from "node:crypto";
 import { z } from "zod";
 import { parseMoney } from "@/lib/money";
-import { query, withTransaction } from "@/server/db/pool";
+import { query, withTransaction, type Db } from "@/server/db/pool";
 import { sql } from "@/server/db/sql";
-import { lockAndReserve, convertReservationToSale, releaseReservation } from "@/server/inventory/service";
+import {
+  convertReservationToSale,
+  lockAndReserve,
+  lockStockForLines,
+  orderHoldsAllStock,
+  releaseReservation,
+  reserveOrderLines,
+} from "@/server/inventory/service";
 import { getPaymentProvider } from "@/server/payments";
 import { getAppUrl } from "@/server/env";
 import { writeAuditLog } from "@/server/auth/audit";
@@ -129,7 +136,7 @@ export async function placeOrder(input: CheckoutInput, sessionCustomerId?: strin
     throw new Error("Online payment is not configured. Call or WhatsApp the shop to place an order.");
   }
 
-  const created = await withTransaction(async (db) => {
+  const createOrder = () => withTransaction(async (db) => {
     let customerId = sessionCustomerId;
     if (customerId) {
       const owned = await db.query<{ id: string }>(
@@ -237,6 +244,7 @@ export async function placeOrder(input: CheckoutInput, sessionCustomerId?: strin
          'pending_payment','pending',${subtotal},${discountAmount},${quoted?.code ?? null},${shippingAmount},${total},${parsed.idempotencyKey}
        )
     `);
+    await lockStockForLines(db, parsed.items);
     for (const item of parsed.items) {
       await lockAndReserve(db, {
         productId: item.productId,
@@ -259,6 +267,16 @@ export async function placeOrder(input: CheckoutInput, sessionCustomerId?: strin
 
     return { orderId, ref, total, email: parsed.email || "orders@ashantisakitchenware.com" };
   });
+
+  let created: Awaited<ReturnType<typeof createOrder>>;
+  try {
+    created = await createOrder();
+  } catch (error) {
+    if (!(error instanceof Error && error.message === "Insufficient stock")) throw error;
+    const { releaseExpiredOrders } = await import("@/server/checkout/expire");
+    if ((await releaseExpiredOrders()) === 0) throw error;
+    created = await createOrder();
+  }
 
   const intent = await provider.createIntent({
     orderId: created.orderId,
@@ -318,11 +336,12 @@ export async function markOrderPaid(input: {
 
     const order = await db.query<{
       id: string;
+      status: string;
       payment_status: string;
       total: string;
       public_ref: string;
     }>(sql`
-      SELECT id, payment_status, total::text, public_ref FROM orders
+      SELECT id, status, payment_status, total::text, public_ref FROM orders
        WHERE public_ref = ${input.publicRef}
           OR public_ref = regexp_replace(${input.publicRef}, '\\.m[a-f0-9]{6}$', '', 'i')
           OR id IN (SELECT order_id FROM payments WHERE provider_ref = ${input.publicRef})
@@ -331,21 +350,47 @@ export async function markOrderPaid(input: {
     `);
     const row = order.rows[0];
     if (!row) throw new Error("Order not found");
-    if (row.payment_status === "paid") return;
+    if (row.payment_status === "paid" || row.payment_status === "refunded" || row.status === "refunded") return;
     if (parseMoney(row.total) !== parseMoney(input.amountGhs)) {
       throw new Error("Paid amount does not match order total");
     }
     const recordedRef = referenceToStore(input, row.public_ref);
+    const markPayments = () =>
+      db.query(sql`
+        UPDATE payments SET status = 'successful',
+               provider_ref = CASE WHEN ${recordedRef} <> '' THEN ${recordedRef} ELSE provider_ref END,
+               updated_at = now()
+         WHERE order_id = ${row.id}
+      `);
+
+    const holds = row.status === "pending_payment" && (await orderHoldsAllStock(db, row.id));
+    if (!holds) {
+      await releaseReservation(db, { orderId: row.id });
+      if (!(await tryReserveAgain(db, row.id))) {
+        await markPayments();
+        await db.query(
+          sql`UPDATE orders SET payment_status = 'paid', status = 'cancelled', updated_at = now() WHERE id = ${row.id}`,
+        );
+        await db.query(sql`
+          INSERT INTO order_status_history (order_id, from_status, to_status, note)
+           VALUES (${row.id}, ${row.status}, 'cancelled', 'Paid, but the stock is gone. Refund the customer.')
+        `);
+        await writeAuditLog({
+          actorUserId: null,
+          action: "payments.no_stock",
+          entityType: "order",
+          entityId: row.id,
+          metadata: { provider: input.provider, amountGhs: input.amountGhs },
+        }, db);
+        return;
+      }
+    }
+
     await db.query(sql`UPDATE orders SET payment_status = 'paid', status = 'paid', updated_at = now() WHERE id = ${row.id}`);
-    await db.query(sql`
-      UPDATE payments SET status = 'successful',
-             provider_ref = CASE WHEN ${recordedRef} <> '' THEN ${recordedRef} ELSE provider_ref END,
-             updated_at = now()
-       WHERE order_id = ${row.id}
-    `);
+    await markPayments();
     await db.query(sql`
       INSERT INTO order_status_history (order_id, from_status, to_status, note)
-       VALUES (${row.id}, 'pending_payment', 'paid', 'Payment verified')
+       VALUES (${row.id}, ${row.status}, 'paid', ${row.status === "cancelled" ? "Payment verified after the order had expired" : "Payment verified"})
     `);
     await convertReservationToSale(db, { orderId: row.id });
     return row.id;
@@ -367,10 +412,20 @@ export async function recordManualPayment(input: {
       payment_status: string;
       public_ref: string;
       total: string;
-    }>(sql`SELECT id, payment_status, public_ref, total::text FROM orders WHERE id = ${input.orderId} FOR UPDATE`);
+      status: string;
+    }>(sql`SELECT id, payment_status, public_ref, total::text, status FROM orders WHERE id = ${input.orderId} FOR UPDATE`);
     const row = order.rows[0];
     if (!row) throw new Error("Order not found");
     if (row.payment_status === "paid") return;
+    if (row.status !== "pending_payment") {
+      throw new Error("This order is cancelled or refunded. Place a new order for this payment.");
+    }
+    if (!(await orderHoldsAllStock(db, row.id))) {
+      await releaseReservation(db, { orderId: row.id });
+      if (!(await tryReserveAgain(db, row.id))) {
+        throw new Error("Not enough stock left for this order. Restock it first, or refund the customer.");
+      }
+    }
     await db.query(sql`UPDATE orders SET payment_status = 'paid', status = 'paid', updated_at = now() WHERE id = ${row.id}`);
     await db.query(sql`
       INSERT INTO payments (order_id, provider, provider_ref, amount, status)
@@ -398,6 +453,38 @@ export async function recordManualPayment(input: {
   }
 }
 
+async function tryReserveAgain(db: Db, orderId: string): Promise<boolean> {
+  await db.query(sql`SAVEPOINT reserve_again`);
+  try {
+    await reserveOrderLines(db, { orderId });
+    await db.query(sql`RELEASE SAVEPOINT reserve_again`);
+    return true;
+  } catch (error) {
+    await db.query(sql`ROLLBACK TO SAVEPOINT reserve_again`);
+    if (error instanceof Error && /Insufficient stock|No inventory record/.test(error.message)) return false;
+    throw error;
+  }
+}
+
+/** Cancels an unpaid order and frees its stock. Call inside the caller's transaction with the order row locked. */
+export async function cancelUnpaidOrderTx(
+  db: Db,
+  input: { orderId: string; fromStatus: string; actorUserId: string | null; note: string },
+): Promise<void> {
+  await db.query(
+    sql`UPDATE orders SET status = 'cancelled', payment_status = 'failed', updated_at = now() WHERE id = ${input.orderId}`,
+  );
+  await db.query(sql`
+    UPDATE payments SET status = 'failed', updated_at = now()
+     WHERE order_id = ${input.orderId} AND status IN ('initialized', 'pending')
+  `);
+  await db.query(sql`
+    INSERT INTO order_status_history (order_id, from_status, to_status, actor_user_id, note)
+     VALUES (${input.orderId}, ${input.fromStatus}, 'cancelled', ${input.actorUserId}, ${input.note})
+  `);
+  await releaseReservation(db, { orderId: input.orderId });
+}
+
 export async function cancelUnpaidOrder(orderId: string, actorUserId: string | null): Promise<void> {
   await withTransaction(async (db) => {
     const order = await db.query<{ payment_status: string; status: string }>(
@@ -405,16 +492,9 @@ export async function cancelUnpaidOrder(orderId: string, actorUserId: string | n
     );
     const row = order.rows[0];
     if (!row) throw new Error("Order not found");
-    if (row.payment_status === "paid") {
-      throw new Error("Paid orders cannot be cancelled this way");
+    if (row.payment_status === "paid" || row.status !== "pending_payment") {
+      throw new Error("Only unpaid orders can be cancelled this way");
     }
-    await db.query(
-      sql`UPDATE orders SET status = 'cancelled', payment_status = 'failed', updated_at = now() WHERE id = ${orderId}`,
-    );
-    await db.query(sql`
-      INSERT INTO order_status_history (order_id, from_status, to_status, actor_user_id, note)
-       VALUES (${orderId}, ${row.status}, 'cancelled', ${actorUserId}, 'Cancelled')
-    `);
-    await releaseReservation(db, { orderId });
+    await cancelUnpaidOrderTx(db, { orderId, fromStatus: row.status, actorUserId, note: "Cancelled" });
   });
 }

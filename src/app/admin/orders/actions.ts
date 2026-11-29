@@ -25,13 +25,19 @@ export async function transitionOrderAction(formData: FormData) {
       redirect(`/admin/orders/${orderId}?error=` + encodeURIComponent("Enter your admin password to cancel or refund."));
     }
   }
-  await transitionOrder({
-    orderId,
-    toStatus,
-    actorUserId: actor.id,
-    note: String(formData.get("note") ?? ""),
-    trackingNumber: String(formData.get("trackingNumber") || "") || undefined,
-  });
+  let failure = "";
+  try {
+    await transitionOrder({
+      orderId,
+      toStatus,
+      actorUserId: actor.id,
+      note: String(formData.get("note") ?? ""),
+      trackingNumber: String(formData.get("trackingNumber") || "") || undefined,
+    });
+  } catch (error) {
+    failure = error instanceof Error ? error.message : "That step did not go through.";
+  }
+  if (failure) redirect(`/admin/orders/${orderId}?error=` + encodeURIComponent(failure));
   touchOrders(orderId);
 }
 
@@ -45,11 +51,17 @@ export async function addOrderNoteAction(formData: FormData) {
 export async function capturePaymentAction(formData: FormData) {
   const actor = await requirePermission("payments.capture");
   const orderId = String(formData.get("orderId"));
-  await recordManualPayment({
-    orderId,
-    providerRef: String(formData.get("providerRef")),
-    actorUserId: actor.id,
-    note: String(formData.get("note") ?? "Manual capture"),
-  });
+  let failure = "";
+  try {
+    await recordManualPayment({
+      orderId,
+      providerRef: String(formData.get("providerRef")),
+      actorUserId: actor.id,
+      note: String(formData.get("note") ?? "Manual capture"),
+    });
+  } catch (error) {
+    failure = error instanceof Error ? error.message : "The payment was not recorded.";
+  }
+  if (failure) redirect(`/admin/orders/${orderId}?error=` + encodeURIComponent(failure));
   touchOrders(orderId);
 }

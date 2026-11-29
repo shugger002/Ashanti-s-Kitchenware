@@ -29,7 +29,8 @@ async function openMoolreOrders(orderId?: string): Promise<OpenMoolreOrder[]> {
          ) p ON true
         WHERE o.id = ${orderId}::uuid
           AND o.payment_status IN ('pending', 'unpaid', 'failed')
-          AND o.status = 'pending_payment'
+          AND o.status IN ('pending_payment', 'cancelled')
+          AND (o.status = 'pending_payment' OR o.created_at > now() - interval '3 days')
       `)
     ).rows;
   }
@@ -45,8 +46,17 @@ async function openMoolreOrders(orderId?: string): Promise<OpenMoolreOrder[]> {
          LIMIT 1
        ) p ON true
       WHERE o.payment_status IN ('pending', 'unpaid', 'failed')
-        AND o.status = 'pending_payment'
         AND o.created_at > now() - interval '3 days'
+        AND (
+          o.status = 'pending_payment'
+          OR (
+            o.status = 'cancelled'
+            AND EXISTS (
+              SELECT 1 FROM order_status_history h
+               WHERE h.order_id = o.id AND h.to_status = 'cancelled' AND h.actor_user_id IS NULL
+            )
+          )
+        )
       ORDER BY o.created_at DESC
       LIMIT 6
     `)
