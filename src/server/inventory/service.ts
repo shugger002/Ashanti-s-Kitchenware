@@ -526,9 +526,74 @@ export async function applyInventoryCsv(input: {
   return { updated, skipped, errors };
 }
 
-export async function listMovements(inventoryId: string) {
+export type StockMovement = {
+  id: string;
+  inventoryId: string;
+  productName: string;
+  sku: string;
+  deltaOnHand: number;
+  deltaReserved: number;
+  onHandBefore: number | null;
+  onHandAfter: number | null;
+  reason: string;
+  source: string;
+  notes: string | null;
+  orderId: string | null;
+  actorName: string | null;
+  createdAt: string;
+};
+
+function mapMovement(row: {
+  id: string;
+  inventory_id: string;
+  product_name: string;
+  sku: string;
+  delta_on_hand: number;
+  delta_reserved: number;
+  on_hand_before: number | null;
+  on_hand_after: number | null;
+  reason: string;
+  source: string;
+  notes: string | null;
+  order_id: string | null;
+  actor_name: string | null;
+  created_at: Date;
+}): StockMovement {
+  return {
+    id: row.id,
+    inventoryId: row.inventory_id,
+    productName: row.product_name,
+    sku: row.sku,
+    deltaOnHand: row.delta_on_hand,
+    deltaReserved: row.delta_reserved,
+    onHandBefore: row.on_hand_before,
+    onHandAfter: row.on_hand_after,
+    reason: row.reason,
+    source: row.source,
+    notes: row.notes,
+    orderId: row.order_id,
+    actorName: row.actor_name,
+    createdAt: row.created_at.toISOString(),
+  };
+}
+
+const MOVEMENT_SELECT = sql`
+  SELECT m.id::text, m.inventory_id, p.name AS product_name, COALESCE(v.sku, p.sku) AS sku,
+         m.delta_on_hand, m.delta_reserved, m.on_hand_before, m.on_hand_after, m.reason, m.source, m.notes,
+         m.order_id, u.full_name AS actor_name, m.created_at
+    FROM inventory_movements m
+    JOIN inventory i ON i.id = m.inventory_id
+    JOIN products p ON p.id = i.product_id
+    LEFT JOIN product_variants v ON v.id = i.variant_id
+    LEFT JOIN users u ON u.id = m.actor_user_id
+`;
+
+export async function listMovements(inventoryId: string): Promise<StockMovement[]> {
   const result = await query<{
     id: string;
+    inventory_id: string;
+    product_name: string;
+    sku: string;
     delta_on_hand: number;
     delta_reserved: number;
     on_hand_before: number | null;
@@ -537,12 +602,37 @@ export async function listMovements(inventoryId: string) {
     source: string;
     notes: string | null;
     order_id: string | null;
-    actor_user_id: string | null;
+    actor_name: string | null;
     created_at: Date;
   }>(sql`
-    SELECT id::text, delta_on_hand, delta_reserved, on_hand_before, on_hand_after, reason, source, notes,
-           order_id, actor_user_id, created_at
-     FROM inventory_movements WHERE inventory_id = ${inventoryId} ORDER BY created_at DESC LIMIT 50
+    ${MOVEMENT_SELECT}
+     WHERE m.inventory_id = ${inventoryId}
+     ORDER BY m.created_at DESC, m.id DESC
+     LIMIT 80
   `);
-  return result.rows;
+  return result.rows.map(mapMovement);
+}
+
+export async function listRecentMovements(limit = 12): Promise<StockMovement[]> {
+  const result = await query<{
+    id: string;
+    inventory_id: string;
+    product_name: string;
+    sku: string;
+    delta_on_hand: number;
+    delta_reserved: number;
+    on_hand_before: number | null;
+    on_hand_after: number | null;
+    reason: string;
+    source: string;
+    notes: string | null;
+    order_id: string | null;
+    actor_name: string | null;
+    created_at: Date;
+  }>(sql`
+    ${MOVEMENT_SELECT}
+     ORDER BY m.created_at DESC, m.id DESC
+     LIMIT ${Math.min(Math.max(limit, 1), 40)}
+  `);
+  return result.rows.map(mapMovement);
 }

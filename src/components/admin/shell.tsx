@@ -6,6 +6,7 @@ import { useEffect, useState } from "react";
 import {
   Activity,
   BarChart3,
+  BookOpen,
   Box,
   Building2,
   Calculator,
@@ -77,6 +78,7 @@ const groups: { label: string; items: NavItem[] }[] = [
   {
     label: "Shop",
     items: [
+      { href: "/admin/reports", label: "Books", permission: "reports.read", icon: BookOpen },
       { href: "/admin/analytics", label: "Analytics", permission: "reports.read", icon: BarChart3 },
       { href: "/admin/delivery", label: "Delivery", permission: "settings.write", icon: Truck },
       { href: "/admin/settings", label: "Settings", permission: "settings.write", icon: Settings },
@@ -115,9 +117,7 @@ function isActive(pathname: string, item: NavItem) {
   if (item.href === "/admin/users") {
     return pathname === "/admin/users" || (pathname.startsWith("/admin/users/") && pathname !== "/admin/users/new");
   }
-  if (item.href === "/admin/analytics") {
-    return pathname === "/admin/analytics" || pathname.startsWith("/admin/reports");
-  }
+  if (item.href === "/admin/analytics") return pathname === "/admin/analytics";
   return pathname === item.href || pathname.startsWith(`${item.href}/`);
 }
 

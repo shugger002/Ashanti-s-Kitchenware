@@ -5,8 +5,11 @@ import {
   isStockLow,
   isStockOut,
   listInventory,
+  listRecentMovements,
   type InventoryRow,
 } from "@/server/inventory/service";
+import { stockMoveLabel } from "@/lib/stock-move";
+import { formatAccraWhen } from "@/lib/accra-time";
 import { StockListCard, StockTableRow } from "@/components/admin/stock-list-card";
 import {
   adminButton,
@@ -52,7 +55,7 @@ function matchesNeed(row: InventoryRow, need: StockNeed | undefined) {
 export default async function InventoryPage({
   searchParams,
 }: {
-  searchParams: Promise<{ q?: string; need?: string; product?: string; alert?: string }>;
+  searchParams: Promise<{ q?: string; need?: string; product?: string; alert?: string; error?: string }>;
 }) {
   const params = await searchParams;
   const q = params.q?.trim() ?? "";
@@ -60,12 +63,13 @@ export default async function InventoryPage({
   const productId = params.product?.trim() ?? "";
   const needParam = parseNeed(params.need);
   const need: StockNeed | undefined = productId ? undefined : needParam || (searching ? undefined : "work");
-  const [, rows, glance, lowRows, config] = await Promise.all([
+  const [, rows, glance, lowRows, config, recent] = await Promise.all([
     requirePermission("inventory.write"),
     listInventory(),
     countStockGlance(),
     listLowStockRows(),
     getStorefrontConfig(),
+    listRecentMovements(),
   ]);
   const stockWa = lowStockWhatsAppHref(config.contact.whatsappE164, lowRows);
 
@@ -117,6 +121,11 @@ export default async function InventoryPage({
           ) : undefined
         }
       />
+      {params.error ? (
+        <p className="mt-3 border border-accent/30 bg-accent/10 px-4 py-3 text-sm text-accent" role="alert">
+          {params.error}
+        </p>
+      ) : null}
       {params.alert === "sent" ? <p className="mt-3 text-sm">Low-stock list emailed to the shop inbox.</p> : null}
       {params.alert === "fail" ? (
         <p className="mt-3 text-sm text-accent">Email did not send. Check Connections for shop email.</p>
@@ -235,6 +244,28 @@ export default async function InventoryPage({
           </AdminTable>
         </>
       )}
+
+      {recent.length > 0 ? (
+        <AdminSection className="mt-8" title="Latest changes" hint="Open a piece to see its full history, including who changed it.">
+          <ul className="divide-y divide-border text-sm">
+            {recent.map((move) => (
+              <li key={move.id} className="flex items-baseline justify-between gap-3 py-2">
+                <span>
+                  <Link href={`/admin/inventory/${move.inventoryId}`} className="text-accent">
+                    {move.productName}
+                  </Link>
+                  <span className="text-muted"> · {stockMoveLabel(move.source)}</span>
+                  {move.actorName ? <span className="block text-xs text-muted">{move.actorName}</span> : null}
+                </span>
+                <span className="shrink-0 text-right tabular-nums">
+                  {move.deltaOnHand > 0 ? `+${move.deltaOnHand}` : move.deltaOnHand < 0 ? String(move.deltaOnHand) : "—"}
+                  <span className="block text-xs text-muted">{formatAccraWhen(move.createdAt)}</span>
+                </span>
+              </li>
+            ))}
+          </ul>
+        </AdminSection>
+      ) : null}
 
       {rows.length > 0 ? (
         <AdminSection className="mt-8" title="Restock from a file" hint="Need a code or product name column, plus how many arrived, or the new shelf count.">

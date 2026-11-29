@@ -115,7 +115,10 @@ export function StockListCard({ row }: { row: InventoryRow }) {
       <SoldInShopForm row={row} />
       <RestockForm row={row} />
       <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center">
-        <Link href={`/admin/products/${row.productId}`} className={buttonClass("secondary", "h-12 min-h-12 w-full sm:w-auto")}>
+        <Link href={`/admin/inventory/${row.id}`} className={buttonClass("secondary", "h-12 min-h-12 w-full sm:w-auto")}>
+          History
+        </Link>
+        <Link href={`/admin/products/${row.productId}`} className={buttonClass("ghost", "h-12 min-h-12 w-full sm:w-auto")}>
           Open this piece
         </Link>
       </div>
@@ -158,8 +161,8 @@ export function StockTableRow({ row }: { row: InventoryRow }) {
         </div>
       </td>
       <td className="px-4 py-3">
-        <Link href={`/admin/products/${row.productId}`} className={buttonClass("secondary", "h-11 min-h-11 px-4")}>
-          Open this piece
+        <Link href={`/admin/inventory/${row.id}`} className={buttonClass("secondary", "h-11 min-h-11 px-4")}>
+          History
         </Link>
         <details className="mt-2">
           <summary className="min-h-11 cursor-pointer text-sm text-muted">Fix the count</summary>

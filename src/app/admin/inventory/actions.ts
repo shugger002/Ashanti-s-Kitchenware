@@ -75,16 +75,56 @@ export async function soldInShopAction(formData: FormData) {
   touchStock();
 }
 
+function stockBack(formData: FormData, inventoryId: string) {
+  return formData.get("back") === "history" ? `/admin/inventory/${inventoryId}` : "/admin/inventory";
+}
+
 export async function adjustStockAction(formData: FormData) {
   const user = await requirePermission("inventory.write");
-  await adjustStock({
-    inventoryId: String(formData.get("inventoryId")),
-    deltaOnHand: Number(formData.get("delta")),
-    reason: String(formData.get("reason") ?? "Adjustment"),
-    notes: String(formData.get("notes") ?? ""),
-    actorUserId: user.id,
-  });
+  const inventoryId = String(formData.get("inventoryId") ?? "");
+  const reason = String(formData.get("reason") ?? "").trim();
+  const delta = Number(formData.get("delta"));
+  const back = stockBack(formData, inventoryId);
+  if (reason.length < 3) redirect(`${back}?error=` + encodeURIComponent("Say why the count is changing."));
+  if (!Number.isFinite(delta) || delta === 0) redirect(`${back}?error=` + encodeURIComponent("Enter how many to add or remove."));
+  try {
+    await adjustStock({
+      inventoryId,
+      deltaOnHand: delta,
+      reason,
+      notes: String(formData.get("notes") ?? ""),
+      actorUserId: user.id,
+    });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "The count was not changed.";
+    redirect(`${back}?error=` + encodeURIComponent(message));
+  }
   touchStock();
+}
+
+export async function damageStockAction(formData: FormData) {
+  const user = await requirePermission("inventory.write");
+  const inventoryId = String(formData.get("inventoryId") ?? "");
+  const reason = String(formData.get("reason") ?? "").trim();
+  const qty = Math.floor(Number(formData.get("qty")));
+  const back = `/admin/inventory/${inventoryId}`;
+  if (reason.length < 3) redirect(`${back}?error=` + encodeURIComponent("Say why these pieces are damaged."));
+  if (!Number.isFinite(qty) || qty < 1) redirect(`${back}?error=` + encodeURIComponent("Enter how many are damaged."));
+  try {
+    await adjustStock({
+      inventoryId,
+      deltaOnHand: -qty,
+      reason,
+      notes: "",
+      actorUserId: user.id,
+      source: "damaged",
+    });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "The damaged pieces were not recorded.";
+    redirect(`${back}?error=` + encodeURIComponent(message));
+  }
+  touchStock();
+  revalidatePath(back);
 }
 
 export type InventoryCsvState = InventoryCsvResult | null;

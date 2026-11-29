@@ -2,6 +2,7 @@ import Link from "next/link";
 import { redirect } from "next/navigation";
 import { requireUser } from "@/server/auth/authorize";
 import { dashboardMetrics, dashboardRange, type DeskRange } from "@/server/reporting/service";
+import { booksReport, type BooksReport } from "@/server/reporting/books";
 import { dashboardGrowth } from "@/server/reporting/growth";
 import { HomeGrowth } from "@/components/admin/home-growth";
 import { formatGhs } from "@/lib/money";
@@ -77,6 +78,14 @@ export default async function AdminHomePage({
         </Link>
       </div>
     );
+  }
+  let books: BooksReport | null = null;
+  if (hasPermission(user.roles, "reports.read")) {
+    try {
+      books = await booksReport(range === "7d" || range === "30d" ? range : "today");
+    } catch {
+      books = null;
+    }
   }
   const canProducts = hasPermission(user.roles, "products.read");
   const canAddProduct = hasPermission(user.roles, "products.write");
@@ -212,6 +221,32 @@ export default async function AdminHomePage({
           },
         ]}
       />
+
+      {books ? (
+        <AdminSection
+          className="mt-6"
+          title={`Books · ${books.window.label}`}
+          hint="Collected is money already received. What customers still owe is not treated as cash."
+        >
+          <dl className="grid grid-cols-3 gap-3 text-sm">
+            <div>
+              <dt className="text-xs text-muted">Invoiced</dt>
+              <dd className="font-serif text-xl tabular-nums">{formatGhs(books.invoiced)}</dd>
+            </div>
+            <div>
+              <dt className="text-xs text-muted">Collected</dt>
+              <dd className="font-serif text-xl tabular-nums">{formatGhs(books.collected)}</dd>
+            </div>
+            <div>
+              <dt className="text-xs text-muted">Still owed</dt>
+              <dd className="font-serif text-xl tabular-nums">{formatGhs(books.owed)}</dd>
+            </div>
+          </dl>
+          <Link href={`/admin/reports?range=${books.window.range}`} className="mt-3 inline-flex min-h-11 text-sm text-accent">
+            Open the books
+          </Link>
+        </AdminSection>
+      ) : null}
 
       <HomeGrowth growth={growth} canReports={canReports} />
 

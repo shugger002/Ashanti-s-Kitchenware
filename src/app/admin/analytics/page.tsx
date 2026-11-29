@@ -101,7 +101,12 @@ export default async function AnalyticsPage({
     <div>
       <AdminPageHeader
         title="Analytics"
-        description="Accra time. Paid is money taken on the order, not a delivery charge. Visits count after a shopper taps Accept all."
+        description="Accra time. Paid is money taken on the order, not a delivery charge. Visits count after a shopper taps Accept all. Wholesale debt and each cashier's bills are on Books."
+        action={
+          <Link href="/admin/reports" className={buttonClass("secondary", "h-12 min-h-12 w-full sm:w-auto")}>
+            Books
+          </Link>
+        }
       />
       <AdminGlance
         items={[

@@ -11,12 +11,12 @@
     "start": "next start",
     "lint": "eslint",
     "typecheck": "tsc --noEmit",
-    "test": "node --import tsx --test src/server/inventory/availability.test.ts src/server/db/sql.test.ts src/server/db/config.test.ts src/server/catalog/csv.test.ts src/lib/admin-charts.test.ts src/server/auth/lockout.test.ts src/server/payments/moolre-ref.test.ts src/lib/phone-gh.test.ts src/lib/secrets.test.ts src/server/orders/transitions.test.ts src/server/payments/hubtel-webhook.test.ts src/server/ops/settings.test.ts src/server/auth/types.test.ts src/lib/wholesale-pricing.test.ts src/lib/wholesale-credit.test.ts src/lib/till.test.ts src/lib/receipt.test.ts src/lib/return-money.test.ts src/lib/wholesale-fulfilment.test.ts",
+    "test": "node --import tsx --test src/server/inventory/availability.test.ts src/server/db/sql.test.ts src/server/db/config.test.ts src/server/catalog/csv.test.ts src/lib/admin-charts.test.ts src/server/auth/lockout.test.ts src/server/payments/moolre-ref.test.ts src/lib/phone-gh.test.ts src/lib/secrets.test.ts src/server/orders/transitions.test.ts src/server/payments/hubtel-webhook.test.ts src/server/ops/settings.test.ts src/server/auth/types.test.ts src/lib/wholesale-pricing.test.ts src/lib/wholesale-credit.test.ts src/lib/till.test.ts src/lib/receipt.test.ts src/lib/return-money.test.ts src/lib/wholesale-fulfilment.test.ts src/lib/report-range.test.ts",
     "db:migrate": "tsx scripts/migrate.ts",
     "db:bootstrap": "tsx scripts/bootstrap-admin.ts",
     "db:seed-staff": "node --env-file=.env --import tsx scripts/seed-staff.ts",
     "db:seed-demo": "tsx scripts/migrate.ts",
-    "test:db": "node --env-file=.env --import tsx --test --test-concurrency=1 src/server/inventory/stock-flow.db.test.ts src/server/db/schema-pos.db.test.ts src/server/wholesale/tiers.db.test.ts src/server/wholesale/customers.db.test.ts src/server/pos/sale.db.test.ts src/server/pos/wholesale-sale.db.test.ts src/server/receipts/service.db.test.ts src/server/pos/shifts.db.test.ts src/server/orders/returns.db.test.ts"
+    "test:db": "node --env-file=.env --import tsx --test --test-concurrency=1 src/server/inventory/stock-flow.db.test.ts src/server/db/schema-pos.db.test.ts src/server/wholesale/tiers.db.test.ts src/server/wholesale/customers.db.test.ts src/server/pos/sale.db.test.ts src/server/pos/wholesale-sale.db.test.ts src/server/receipts/service.db.test.ts src/server/pos/shifts.db.test.ts src/server/orders/returns.db.test.ts src/server/reporting/books.db.test.ts"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1149.0",
