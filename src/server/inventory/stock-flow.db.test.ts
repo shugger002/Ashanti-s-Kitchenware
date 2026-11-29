@@ -3,7 +3,13 @@ import { randomUUID } from "node:crypto";
 import { after, before, test } from "node:test";
 import { getPool, query, withTransaction } from "@/server/db/pool";
 import { sql } from "@/server/db/sql";
-import { lockAndReserve, lockStockForLines } from "@/server/inventory/service";
+import {
+  lockAndReserve,
+  lockStockForLines,
+  sellOrderLines,
+  setOnHand,
+  StockShortError,
+} from "@/server/inventory/service";
 import { markOrderPaid, recordManualPayment } from "@/server/checkout/service";
 import { transitionOrder } from "@/server/orders/service";
 import { releaseExpiredOrders } from "@/server/checkout/expire";
@@ -217,6 +223,84 @@ test("a manual payment is refused when the stock for an unreserved order is gone
     /Not enough stock/,
   );
   assert.deepEqual(await orderState(order.orderId), { status: "pending_payment", payment_status: "pending" });
+});
+
+async function placeShopSale(quantity: number) {
+  const orderId = randomUUID();
+  await query(sql`
+    INSERT INTO orders (id, public_ref, full_name, phone, delivery_method, status, payment_status,
+                        subtotal, total, idempotency_key, channel, amount_paid)
+    VALUES (${orderId}, ${`AK-POS-${orderId.slice(0, 8)}`}, 'Walk-in', '', 'collection', 'paid', 'paid',
+            ${50 * quantity}, ${50 * quantity}, ${`${tag}-${orderId}`}, 'pos_retail', ${50 * quantity})
+  `);
+  await query(sql`
+    INSERT INTO order_items (order_id, product_id, product_name, sku, unit_price, quantity, line_total)
+    VALUES (${orderId}, ${productId}, 'Stock flow pot', ${tag}, 50, ${quantity}, ${50 * quantity})
+  `);
+  orderIds.push(orderId);
+  return orderId;
+}
+
+test("a shop sale takes stock off once and logs before and after", async () => {
+  await setStock(5);
+  const orderId = await placeShopSale(2);
+  const sell = () =>
+    withTransaction((db) => sellOrderLines(db, { orderId, source: "pos_sale", actorUserId: staffId }));
+  await sell();
+  await sell();
+  assert.deepEqual(await stock(), { on_hand: 3, reserved: 0 });
+  const moves = await query<{ source: string; on_hand_before: number; on_hand_after: number }>(sql`
+    SELECT source, on_hand_before, on_hand_after FROM inventory_movements WHERE order_id = ${orderId}
+  `);
+  assert.deepEqual(moves.rows, [{ source: "pos_sale", on_hand_before: 5, on_hand_after: 3 }]);
+});
+
+test("a shop sale cannot take units held by unpaid website orders", async () => {
+  await setStock(3);
+  await placeTestOrder(2);
+  const orderId = await placeShopSale(2);
+  await assert.rejects(
+    withTransaction((db) => sellOrderLines(db, { orderId, source: "pos_sale", actorUserId: staffId })),
+    (error: unknown) =>
+      error instanceof StockShortError && error.shortages[0]?.wanted === 2 && error.shortages[0]?.available === 1,
+  );
+  assert.deepEqual(await stock(), { on_hand: 3, reserved: 2 });
+});
+
+test("refunding a shop sale puts the units back", async () => {
+  await setStock(4);
+  const orderId = await placeShopSale(3);
+  await withTransaction((db) => sellOrderLines(db, { orderId, source: "pos_sale", actorUserId: staffId }));
+  assert.deepEqual(await stock(), { on_hand: 1, reserved: 0 });
+  await transitionOrder({ orderId, toStatus: "refunded", actorUserId: staffId });
+  assert.deepEqual(await stock(), { on_hand: 4, reserved: 0 });
+});
+
+test("a stock count is logged and never drops below reserved units", async () => {
+  await setStock(6);
+  await placeTestOrder(2);
+  await withTransaction((db) =>
+    setOnHand(db, { inventoryId, target: 1, reason: "Shelf count", actorUserId: staffId }),
+  );
+  assert.deepEqual(await stock(), { on_hand: 2, reserved: 2 });
+  const last = await query<{ source: string; on_hand_before: number; on_hand_after: number }>(sql`
+    SELECT source, on_hand_before, on_hand_after FROM inventory_movements
+     WHERE inventory_id = ${inventoryId} ORDER BY id DESC LIMIT 1
+  `);
+  assert.deepEqual(last.rows[0], { source: "stock_count", on_hand_before: 6, on_hand_after: 2 });
+});
+
+test("every movement written by checkout carries stock before and after", async () => {
+  await setStock(3);
+  const order = await placeTestOrder(1);
+  await pay(order.ref, order.total);
+  const moves = await query<{ source: string; on_hand_before: number; on_hand_after: number }>(sql`
+    SELECT source, on_hand_before, on_hand_after FROM inventory_movements WHERE order_id = ${order.orderId} ORDER BY id
+  `);
+  assert.deepEqual(moves.rows, [
+    { source: "reservation", on_hand_before: 3, on_hand_after: 3 },
+    { source: "sale", on_hand_before: 3, on_hand_after: 2 },
+  ]);
 });
 
 test("a refund puts back exactly what was sold, once", async () => {

@@ -127,13 +127,97 @@ export async function countStockGlance(): Promise<{
   };
 }
 
+export type StockSource =
+  | "sale"
+  | "adjustment"
+  | "reservation"
+  | "reservation_release"
+  | "restock"
+  | "pos_sale"
+  | "wholesale_sale"
+  | "return"
+  | "damaged"
+  | "reversal"
+  | "stock_count";
+
+/** Ledger sources that take goods off the shelf for an order, or put them back. */
+const ORDER_SHELF_SOURCES = ["sale", "pos_sale", "wholesale_sale", "restock", "return"];
+
+export class StockShortError extends Error {
+  constructor(readonly shortages: { sku: string; wanted: number; available: number }[] = []) {
+    super("Insufficient stock");
+    this.name = "StockShortError";
+  }
+}
+
+/**
+ * The one place stock numbers change. The row must already be locked by the caller's transaction.
+ * Database checks still refuse negative stock or more reserved than on hand.
+ */
+export async function moveStock(
+  db: Db,
+  input: {
+    inventoryId: string;
+    deltaOnHand?: number;
+    deltaReserved?: number;
+    reason: string;
+    source: StockSource;
+    orderId?: string | null;
+    actorUserId?: string | null;
+    notes?: string | null;
+  },
+): Promise<{ onHandBefore: number; onHandAfter: number }> {
+  const deltaOnHand = input.deltaOnHand ?? 0;
+  const deltaReserved = input.deltaReserved ?? 0;
+  const updated = await db.query<{ on_hand: number }>(sql`
+    UPDATE inventory
+       SET on_hand = on_hand + ${deltaOnHand}, reserved = reserved + ${deltaReserved}, updated_at = now()
+     WHERE id = ${input.inventoryId}
+     RETURNING on_hand
+  `);
+  const row = updated.rows[0];
+  if (!row) throw new Error("Inventory row not found");
+  const onHandAfter = row.on_hand;
+  const onHandBefore = onHandAfter - deltaOnHand;
+  await db.query(sql`
+    INSERT INTO inventory_movements
+       (inventory_id, delta_on_hand, delta_reserved, on_hand_before, on_hand_after,
+        reason, source, order_id, actor_user_id, notes)
+     VALUES (${input.inventoryId}, ${deltaOnHand}, ${deltaReserved}, ${onHandBefore}, ${onHandAfter},
+             ${input.reason}, ${input.source}, ${input.orderId ?? null}, ${input.actorUserId ?? null}, ${input.notes ?? null})
+  `);
+  return { onHandBefore, onHandAfter };
+}
+
+/** Sets on-hand to a counted number (never below what is reserved) and logs the difference. */
+export async function setOnHand(
+  db: Db,
+  input: { inventoryId: string; target: number; reason: string; actorUserId: string | null; notes?: string },
+): Promise<void> {
+  const locked = await db.query<{ on_hand: number; reserved: number }>(
+    sql`SELECT on_hand, reserved FROM inventory WHERE id = ${input.inventoryId} FOR UPDATE`,
+  );
+  const row = locked.rows[0];
+  if (!row) throw new Error("Inventory row not found");
+  const next = Math.max(Math.floor(input.target), row.reserved, 0);
+  if (next === row.on_hand) return;
+  await moveStock(db, {
+    inventoryId: input.inventoryId,
+    deltaOnHand: next - row.on_hand,
+    reason: input.reason,
+    source: "stock_count",
+    actorUserId: input.actorUserId,
+    notes: input.notes ?? null,
+  });
+}
+
 export async function adjustStock(input: {
   inventoryId: string;
   deltaOnHand: number;
   reason: string;
   notes: string;
   actorUserId: string;
-  source?: "adjustment" | "restock" | "sale";
+  source?: "adjustment" | "restock" | "sale" | "damaged";
 }): Promise<void> {
   await withTransaction(async (db) => {
     const locked = await db.query<{ on_hand: number; reserved: number }>(
@@ -145,12 +229,14 @@ export async function adjustStock(input: {
     if (next < row.reserved) {
       throw new Error("Adjustment would make on-hand lower than reserved stock");
     }
-    await db.query(sql`UPDATE inventory SET on_hand = ${next}, updated_at = now() WHERE id = ${input.inventoryId}`);
-    await db.query(sql`
-      INSERT INTO inventory_movements
-         (inventory_id, delta_on_hand, reason, source, actor_user_id, notes)
-       VALUES (${input.inventoryId}, ${input.deltaOnHand}, ${input.reason}, ${input.source ?? "adjustment"}, ${input.actorUserId}, ${input.notes})
-    `);
+    await moveStock(db, {
+      inventoryId: input.inventoryId,
+      deltaOnHand: input.deltaOnHand,
+      reason: input.reason,
+      source: input.source ?? "adjustment",
+      actorUserId: input.actorUserId,
+      notes: input.notes,
+    });
     await writeAuditLog(
       {
         actorUserId: input.actorUserId,
@@ -180,14 +266,15 @@ export async function lockAndReserve(
   if (!row) throw new Error("No inventory record for this product");
   const available = row.on_hand - row.reserved;
   if (available < input.quantity) {
-    throw new Error("Insufficient stock");
+    throw new StockShortError();
   }
-  await db.query(sql`UPDATE inventory SET reserved = reserved + ${input.quantity}, updated_at = now() WHERE id = ${row.id}`);
-  await db.query(sql`
-    INSERT INTO inventory_movements
-       (inventory_id, delta_reserved, reason, source, order_id)
-     VALUES (${row.id}, ${input.quantity}, 'Checkout reservation', 'reservation', ${input.orderId})
-  `);
+  await moveStock(db, {
+    inventoryId: row.id,
+    deltaReserved: input.quantity,
+    reason: "Checkout reservation",
+    source: "reservation",
+    orderId: input.orderId,
+  });
   return { inventoryId: row.id, unitAvailable: available };
 }
 
@@ -210,7 +297,7 @@ async function orderStockLedger(db: Db, orderId: string) {
   const result = await db.query<{ inventory_id: string; reserved: string; sold: string }>(sql`
     SELECT m.inventory_id,
            COALESCE(sum(m.delta_reserved), 0)::text AS reserved,
-           COALESCE(-sum(m.delta_on_hand) FILTER (WHERE m.source IN ('sale', 'restock')), 0)::text AS sold
+           COALESCE(-sum(m.delta_on_hand) FILTER (WHERE m.source = ANY(${ORDER_SHELF_SOURCES}::text[])), 0)::text AS sold
       FROM inventory_movements m
      WHERE m.order_id = ${orderId}
      GROUP BY m.inventory_id
@@ -247,16 +334,64 @@ export async function convertReservationToSale(
   const ledger = (await orderStockLedger(db, input.orderId)).filter((row) => row.reserved > 0);
   await lockRows(db, ledger.map((row) => row.inventoryId));
   for (const row of ledger) {
-    await db.query(sql`
-      UPDATE inventory
-       SET reserved = reserved - ${row.reserved}, on_hand = on_hand - ${row.reserved}, updated_at = now()
-       WHERE id = ${row.inventoryId}
-    `);
-    await db.query(sql`
-      INSERT INTO inventory_movements
-         (inventory_id, delta_on_hand, delta_reserved, reason, source, order_id)
-       VALUES (${row.inventoryId}, ${-row.reserved}, ${-row.reserved}, 'Paid order', 'sale', ${input.orderId})
-    `);
+    await moveStock(db, {
+      inventoryId: row.inventoryId,
+      deltaOnHand: -row.reserved,
+      deltaReserved: -row.reserved,
+      reason: "Paid order",
+      source: "sale",
+      orderId: input.orderId,
+    });
+  }
+}
+
+/**
+ * Takes an order's lines straight off the shelf (POS and wholesale). This is the only stock step
+ * for those orders, and it runs once: a second call for the same order does nothing.
+ */
+export async function sellOrderLines(
+  db: Db,
+  input: { orderId: string; source: "pos_sale" | "wholesale_sale"; actorUserId: string | null },
+): Promise<void> {
+  const before = await orderStockLedger(db, input.orderId);
+  if (before.some((row) => row.sold > 0 || row.reserved > 0)) return;
+
+  const lines = await db.query<{ inventory_id: string | null; sku: string; quantity: string }>(sql`
+    SELECT i.id AS inventory_id, min(oi.sku) AS sku, sum(oi.quantity)::text AS quantity
+      FROM order_items oi
+      LEFT JOIN inventory i
+        ON (oi.variant_id IS NOT NULL AND i.variant_id = oi.variant_id)
+        OR (oi.variant_id IS NULL AND i.product_id = oi.product_id AND i.variant_id IS NULL)
+     WHERE oi.order_id = ${input.orderId}
+     GROUP BY i.id
+     ORDER BY i.id
+  `);
+  const missing = lines.rows.find((row) => !row.inventory_id);
+  if (missing) throw new Error(`No stock record for ${missing.sku}`);
+
+  const ids = lines.rows.map((row) => row.inventory_id as string);
+  const locked = await db.query<{ id: string; on_hand: number; reserved: number }>(
+    sql`SELECT id, on_hand, reserved FROM inventory WHERE id = ANY(${ids}::uuid[]) ORDER BY id FOR UPDATE`,
+  );
+  const byId = new Map(locked.rows.map((row) => [row.id, row]));
+  const shortages = lines.rows
+    .map((row) => {
+      const stock = byId.get(row.inventory_id as string);
+      const available = stock ? stock.on_hand - stock.reserved : 0;
+      return { sku: row.sku, wanted: Number(row.quantity), available };
+    })
+    .filter((row) => row.wanted > row.available);
+  if (shortages.length > 0) throw new StockShortError(shortages);
+
+  for (const row of lines.rows) {
+    await moveStock(db, {
+      inventoryId: row.inventory_id as string,
+      deltaOnHand: -Number(row.quantity),
+      reason: input.source === "wholesale_sale" ? "Wholesale sale" : "Shop sale",
+      source: input.source,
+      orderId: input.orderId,
+      actorUserId: input.actorUserId,
+    });
   }
 }
 
@@ -268,16 +403,13 @@ export async function restockPaidOrder(
   const ledger = (await orderStockLedger(db, input.orderId)).filter((row) => row.sold > 0);
   await lockRows(db, ledger.map((row) => row.inventoryId));
   for (const row of ledger) {
-    await db.query(sql`
-      UPDATE inventory
-       SET on_hand = on_hand + ${row.sold}, updated_at = now()
-       WHERE id = ${row.inventoryId}
-    `);
-    await db.query(sql`
-      INSERT INTO inventory_movements
-         (inventory_id, delta_on_hand, reason, source, order_id)
-       VALUES (${row.inventoryId}, ${row.sold}, 'Refund restock', 'restock', ${input.orderId})
-    `);
+    await moveStock(db, {
+      inventoryId: row.inventoryId,
+      deltaOnHand: row.sold,
+      reason: "Refund restock",
+      source: "restock",
+      orderId: input.orderId,
+    });
   }
 }
 
@@ -287,14 +419,21 @@ export async function releaseReservation(
   input: { orderId: string },
 ): Promise<void> {
   const ledger = (await orderStockLedger(db, input.orderId)).filter((row) => row.reserved > 0);
-  await lockRows(db, ledger.map((row) => row.inventoryId));
+  if (ledger.length === 0) return;
+  const locked = await db.query<{ id: string; reserved: number }>(sql`
+    SELECT id, reserved FROM inventory WHERE id = ANY(${ledger.map((row) => row.inventoryId)}::uuid[]) ORDER BY id FOR UPDATE
+  `);
+  const heldNow = new Map(locked.rows.map((row) => [row.id, row.reserved]));
   for (const row of ledger) {
-    await db.query(sql`UPDATE inventory SET reserved = GREATEST(reserved - ${row.reserved}, 0), updated_at = now() WHERE id = ${row.inventoryId}`);
-    await db.query(sql`
-      INSERT INTO inventory_movements
-         (inventory_id, delta_reserved, reason, source, order_id)
-       VALUES (${row.inventoryId}, ${-row.reserved}, 'Reservation released', 'reservation_release', ${input.orderId})
-    `);
+    const release = Math.min(row.reserved, heldNow.get(row.inventoryId) ?? 0);
+    if (release <= 0) continue;
+    await moveStock(db, {
+      inventoryId: row.inventoryId,
+      deltaReserved: -release,
+      reason: "Reservation released",
+      source: "reservation_release",
+      orderId: input.orderId,
+    });
   }
 }
 
@@ -361,13 +500,14 @@ export async function applyInventoryCsv(input: {
         );
         continue;
       }
-      const delta = next - current.on_hand;
-      await db.query(sql`UPDATE inventory SET on_hand = ${next}, updated_at = now() WHERE id = ${current.id}`);
-      await db.query(sql`
-        INSERT INTO inventory_movements
-           (inventory_id, delta_on_hand, reason, source, actor_user_id, notes)
-         VALUES (${current.id}, ${delta}, ${reason}, 'restock', ${input.actorUserId}, ${`CSV line ${row.line}`})
-      `);
+      await moveStock(db, {
+        inventoryId: current.id,
+        deltaOnHand: next - current.on_hand,
+        reason,
+        source: "restock",
+        actorUserId: input.actorUserId,
+        notes: `CSV line ${row.line}`,
+      });
       await writeAuditLog(
         {
           actorUserId: input.actorUserId,
@@ -390,12 +530,17 @@ export async function listMovements(inventoryId: string) {
     id: string;
     delta_on_hand: number;
     delta_reserved: number;
+    on_hand_before: number | null;
+    on_hand_after: number | null;
     reason: string;
     source: string;
     notes: string | null;
+    order_id: string | null;
+    actor_user_id: string | null;
     created_at: Date;
   }>(sql`
-    SELECT id::text, delta_on_hand, delta_reserved, reason, source, notes, created_at
+    SELECT id::text, delta_on_hand, delta_reserved, on_hand_before, on_hand_after, reason, source, notes,
+           order_id, actor_user_id, created_at
      FROM inventory_movements WHERE inventory_id = ${inventoryId} ORDER BY created_at DESC LIMIT 50
   `);
   return result.rows;

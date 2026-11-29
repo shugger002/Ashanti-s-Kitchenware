@@ -4,6 +4,7 @@ import { slugify } from "@/lib/utils";
 import { writeAuditLog } from "@/server/auth/audit";
 import { parseMoney } from "@/lib/money";
 import { normalizeHex } from "@/lib/product-color";
+import { moveStock, setOnHand } from "@/server/inventory/service";
 
 export type ProductInput = {
   name: string;
@@ -93,24 +94,25 @@ export async function upsertProduct(input: ProductInput, actorId: string, existi
       const hasColours = (input.colors?.filter((row) => row.name.trim()).length ?? 0) > 0;
       const stock = Math.max(0, input.initialStock ?? 0);
       if (!hasColours) {
-        await db.query(sql`
+        const inv = await db.query<{ id: string }>(sql`
           INSERT INTO inventory (product_id, variant_id, on_hand, reserved, low_stock_threshold)
-           VALUES (${id}, NULL, ${stock}, 0, ${input.lowStockThreshold})
+           VALUES (${id}, NULL, 0, 0, ${input.lowStockThreshold})
+           RETURNING id
         `);
         if (stock > 0) {
-          const inv = await db.query<{ id: string }>(
-            sql`SELECT id FROM inventory WHERE product_id = ${id} AND variant_id IS NULL`,
-          );
-          await db.query(sql`
-            INSERT INTO inventory_movements
-               (inventory_id, delta_on_hand, reason, source, actor_user_id, notes)
-             VALUES (${inv.rows[0].id}, ${stock}, 'Initial stock', 'restock', ${actorId}, 'Product created')
-          `);
+          await moveStock(db, {
+            inventoryId: inv.rows[0].id,
+            deltaOnHand: stock,
+            reason: "Initial stock",
+            source: "restock",
+            actorUserId: actorId,
+            notes: "Product created",
+          });
         }
       }
     }
     if (input.colors) {
-      await syncProductColours(db, id!, sku, input.colors, input.lowStockThreshold);
+      await syncProductColours(db, id!, sku, input.colors, input.lowStockThreshold, actorId);
     }
     await writeAuditLog(
       {
@@ -131,6 +133,7 @@ async function syncProductColours(
   productSku: string,
   colors: { id?: string; name: string; hex: string; stock: number }[],
   lowStockThreshold: number,
+  actorId: string,
 ) {
   const rows = colors.filter((row) => row.name.trim());
   const keepIds: string[] = [];
@@ -165,16 +168,27 @@ async function syncProductColours(
 
     keepIds.push(variantId);
     const existing = await db.query<{ id: string }>(sql`SELECT id FROM inventory WHERE variant_id = ${variantId}`);
-    if (existing.rows[0]) {
-      await db.query(
-        sql`UPDATE inventory SET on_hand = GREATEST(${stock}, reserved), updated_at = now() WHERE variant_id = ${variantId}`,
-      );
-    } else {
-      await db.query(sql`
-        INSERT INTO inventory (product_id, variant_id, on_hand, reserved, low_stock_threshold)
-         VALUES (${productId}, ${variantId}, ${stock}, 0, ${lowStockThreshold})
-      `);
-    }
+    const inventoryId =
+      existing.rows[0]?.id ??
+      (
+        await db.query<{ id: string }>(sql`
+          INSERT INTO inventory (product_id, variant_id, on_hand, reserved, low_stock_threshold)
+           VALUES (${productId}, ${variantId}, 0, 0, ${lowStockThreshold})
+           RETURNING id
+        `)
+      ).rows[0].id;
+    await setOnHand(db, { inventoryId, target: stock, reason: `Colour stock set: ${name}`, actorUserId: actorId });
+  }
+
+  const held = await db.query<{ n: string }>(sql`
+    SELECT count(*)::text AS n FROM inventory
+     WHERE product_id = ${productId} AND reserved > 0
+       AND CASE WHEN cardinality(${keepIds}::uuid[]) > 0
+                THEN variant_id IS NULL OR NOT (variant_id = ANY(${keepIds}::uuid[]))
+                ELSE variant_id IS NOT NULL END
+  `);
+  if (Number(held.rows[0]?.n ?? 0) > 0) {
+    throw new Error("Some of this stock is held by unpaid orders. Wait for them to clear before removing a colour.");
   }
 
   if (keepIds.length > 0) {
@@ -250,11 +264,20 @@ export async function importProductsFromCsv(input: {
                updated_at = now()
          WHERE id = ${existing.rows[0].id}
       `);
-      await query(sql`
-        UPDATE inventory
-           SET on_hand = GREATEST(${row.stock}, reserved), updated_at = now()
-         WHERE product_id = ${existing.rows[0].id} AND variant_id IS NULL
-      `);
+      const productId = existing.rows[0].id;
+      await withTransaction(async (db) => {
+        const inv = await db.query<{ id: string }>(
+          sql`SELECT id FROM inventory WHERE product_id = ${productId} AND variant_id IS NULL`,
+        );
+        if (!inv.rows[0]) return;
+        await setOnHand(db, {
+          inventoryId: inv.rows[0].id,
+          target: row.stock,
+          reason: "Product CSV stock",
+          actorUserId: input.actorId,
+          notes: `CSV line ${row.line}`,
+        });
+      });
       skipped.push(row.sku);
       continue;
     }
