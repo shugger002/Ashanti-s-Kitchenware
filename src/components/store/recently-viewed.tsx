@@ -20,7 +20,7 @@ export function RecentlyViewed({ excludeSlug }: { excludeSlug?: string }) {
             <Link href={`/products/${item.slug}`}>
               {item.imageUrl ? (
                 // eslint-disable-next-line @next/next/no-img-element
-                <img src={item.imageUrl} alt="" className="h-28 w-28 rounded-2xl object-cover sm:h-36 sm:w-36" />
+                <img src={item.imageUrl} alt="" className="aspect-[4/3] h-28 w-auto rounded-2xl object-cover sm:h-36" />
               ) : (
                 <div className="h-28 w-28 rounded-2xl bg-surface sm:h-36 sm:w-36" />
               )}

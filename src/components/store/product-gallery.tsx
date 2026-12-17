@@ -17,7 +17,7 @@ export function ProductGallery({
   const [zoomed, setZoomed] = useState(false);
   if (images.length === 0) {
     return (
-      <div className="relative flex aspect-square items-center justify-center overflow-hidden bg-background text-sm text-muted lg:rounded-3xl">
+      <div className="relative flex aspect-[4/3] items-center justify-center overflow-hidden bg-background text-sm text-muted lg:rounded-3xl">
         Photograph not uploaded yet
         {outOfStock ? <OutOfStockOverlay /> : null}
       </div>
@@ -31,7 +31,7 @@ export function ProductGallery({
         onClick={() => {
           if (!outOfStock) setZoomed(true);
         }}
-        className="relative block aspect-square w-full overflow-hidden bg-background lg:rounded-3xl"
+        className="relative block aspect-[4/3] w-full overflow-hidden bg-background lg:rounded-3xl"
         aria-label={outOfStock ? `${name}, out of stock` : `Enlarge ${current.alt || name}`}
       >
         {/* eslint-disable-next-line @next/next/no-img-element */}
@@ -48,7 +48,7 @@ export function ProductGallery({
             <li key={image.id}>
               <button
                 type="button"
-                className={`h-16 w-16 shrink-0 overflow-hidden rounded-xl ${index === active ? "ring-2 ring-accent" : ""}`}
+                className={`aspect-[4/3] h-16 w-auto shrink-0 overflow-hidden rounded-xl ${index === active ? "ring-2 ring-accent" : ""}`}
                 onClick={() => setActive(index)}
                 aria-label={`Show image ${index + 1}`}
               >

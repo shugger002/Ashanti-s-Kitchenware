@@ -440,7 +440,7 @@ export default async function AdminOrderDetailPage({
                 <li key={item.id} className="flex gap-3 py-3">
                   {item.image_url ? (
                     // eslint-disable-next-line @next/next/no-img-element
-                    <img src={item.image_url} alt="" className="h-16 w-16 shrink-0 object-cover" />
+                    <img src={item.image_url} alt="" className="aspect-[4/3] h-16 w-auto shrink-0 object-cover" />
                   ) : (
                     <span className="flex h-16 w-16 shrink-0 items-center justify-center border border-border bg-white text-[10px] text-muted">
                       {item.sku.slice(0, 6)}

@@ -254,7 +254,7 @@ export function CheckoutForm({
                 <img
                   src={line.imageUrl}
                   alt=""
-                  className="size-16 rounded-2xl object-cover outline outline-1 outline-black/10"
+                  className="aspect-[4/3] h-16 w-auto rounded-2xl object-cover outline outline-1 outline-black/10"
                 />
               ) : (
                 <div className="size-16 rounded-2xl border border-border bg-background" />
@@ -368,7 +368,7 @@ export function CheckoutForm({
                   key={`${line.productId}-${line.variantId}`}
                   src={line.imageUrl}
                   alt=""
-                  className="size-9 rounded-lg object-cover outline outline-1 outline-black/10"
+                  className="aspect-[4/3] h-9 w-auto rounded-lg object-cover outline outline-1 outline-black/10"
                 />
               ) : (
                 <span

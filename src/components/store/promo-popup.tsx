@@ -105,7 +105,7 @@ export function PromoPopup() {
           <X className="h-3.5 w-3.5" strokeWidth={1.75} />
         </button>
         <Link href={`/products/${product.slug}`} onClick={dismiss} className="block">
-          <div className="relative aspect-[16/10] bg-background">
+          <div className="relative aspect-[4/3] bg-background">
             {product.primaryImage ? (
               // eslint-disable-next-line @next/next/no-img-element
               <img

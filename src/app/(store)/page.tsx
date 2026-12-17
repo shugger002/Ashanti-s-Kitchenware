@@ -66,7 +66,7 @@ export default function HomePage() {
               <Link href={collection.href} className="group block">
                 <span className="block overflow-hidden bg-surface">
                   {/* eslint-disable-next-line @next/next/no-img-element */}
-                  <img src={collection.image} alt="" className={`aspect-[4/5] w-full object-cover ${mediaZoomClass}`} />
+                  <img src={collection.image} alt="" className={`aspect-[4/3] w-full object-cover ${mediaZoomClass}`} />
                 </span>
                 <h3 className="mt-3 font-serif text-xl md:mt-4 md:text-2xl">{collection.title}</h3>
                 <p className="mt-2 line-clamp-3 text-sm leading-relaxed text-muted">{collection.text}</p>

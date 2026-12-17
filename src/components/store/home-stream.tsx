@@ -45,10 +45,10 @@ export async function HomeIntroAndAisles() {
                 <img
                   src={category.imageUrl}
                   alt=""
-                  className={`aspect-[4/3] h-full w-full object-cover sm:aspect-[5/4] md:aspect-auto md:h-64 ${mediaZoomClass}`}
+                  className={`aspect-[4/3] w-full object-cover ${mediaZoomClass}`}
                 />
               ) : (
-                <div className="aspect-[4/3] bg-background sm:aspect-[5/4] md:aspect-auto md:h-64" />
+                <div className="aspect-[4/3] w-full bg-background" />
               )}
               <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-black/20 to-transparent" />
               <div className="absolute inset-x-0 bottom-0 p-2.5 text-white sm:p-5 md:p-6">

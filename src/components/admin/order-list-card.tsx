@@ -69,7 +69,7 @@ export function OrderListCard({ order, canWrite }: { order: OrderListItem; canWr
               <li key={`${item.sku}-${index}`} className="flex gap-3 py-3">
                 {item.imageUrl ? (
                   // eslint-disable-next-line @next/next/no-img-element
-                  <img src={item.imageUrl} alt="" className="h-16 w-16 shrink-0 object-cover" />
+                  <img src={item.imageUrl} alt="" className="aspect-[4/3] h-16 w-auto shrink-0 object-cover" />
                 ) : (
                   <span className="flex h-16 w-16 shrink-0 items-center justify-center border border-[color-mix(in_srgb,var(--accent)_12%,#eadfd4)] bg-white text-[10px] text-muted">
                     {item.sku.slice(0, 6)}

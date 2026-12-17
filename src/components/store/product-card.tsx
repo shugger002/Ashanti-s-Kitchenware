@@ -11,11 +11,9 @@ import { SalePriceBubble } from "@/components/store/sale-price";
 
 export function ProductCardView({
   product,
-  featured = false,
   priority = false,
 }: {
   product: ProductCard;
-  featured?: boolean;
   priority?: boolean;
 }) {
   const price = product.salePrice ?? product.price;
@@ -29,9 +27,8 @@ export function ProductCardView({
     <article className="group flex flex-col group-data-[layout=list]/catalog:flex-row group-data-[layout=list]/catalog:gap-4">
       <div
         className={cn(
-          "relative overflow-hidden bg-surface",
-          featured ? "aspect-[4/5]" : "aspect-square",
-          "group-data-[layout=list]/catalog:aspect-auto group-data-[layout=list]/catalog:h-24 group-data-[layout=list]/catalog:w-24 group-data-[layout=list]/catalog:shrink-0 sm:group-data-[layout=list]/catalog:h-36 sm:group-data-[layout=list]/catalog:w-36",
+          "relative aspect-[4/3] overflow-hidden bg-surface",
+          "group-data-[layout=list]/catalog:h-24 group-data-[layout=list]/catalog:w-auto group-data-[layout=list]/catalog:shrink-0 sm:group-data-[layout=list]/catalog:h-36",
         )}
       >
         <Link href={`/products/${product.slug}`} className="absolute inset-0 block">

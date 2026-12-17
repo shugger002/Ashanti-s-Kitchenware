@@ -83,7 +83,7 @@ export default async function EditProductPage({
             {product.images.map((image) => (
               <li key={image.id} className="overflow-hidden border border-[color-mix(in_srgb,var(--accent)_12%,#eadfd4)] bg-white">
                 {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img src={image.url} alt={image.alt} className="aspect-square w-full object-cover" />
+                <img src={image.url} alt={image.alt} className="aspect-[4/3] w-full object-cover" />
                 <p className="truncate px-2 pt-1.5 text-[11px] text-muted">
                   {image.isPrimary ? "Main photo · " : ""}
                   {image.alt || "Untitled"}

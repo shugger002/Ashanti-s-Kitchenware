@@ -48,7 +48,7 @@ export default function CartPage() {
               <li key={`${line.productId}-${line.variantId}`} className="flex gap-4 py-5">
                 {line.imageUrl ? (
                   // eslint-disable-next-line @next/next/no-img-element
-                  <img src={line.imageUrl} alt="" className="h-20 w-20 shrink-0 rounded-2xl object-cover" />
+                  <img src={line.imageUrl} alt="" className="aspect-[4/3] h-20 w-auto shrink-0 rounded-2xl object-cover" />
                 ) : null}
                 <div className="min-w-0 flex-1">
                   <Link href={`/products/${line.slug}`} className="font-medium">

@@ -52,7 +52,7 @@ export function CartDrawer() {
                 <li key={`${line.productId}-${line.variantId}`} className="flex gap-3 py-4 first:pt-0 last:pb-0">
                   <Link
                     href={`/products/${line.slug}`}
-                    className="relative h-[4.5rem] w-[4.5rem] shrink-0 overflow-hidden bg-surface outline outline-black/10 dark:outline-white/10"
+                    className="relative aspect-[4/3] h-[4.5rem] w-auto shrink-0 overflow-hidden bg-surface outline outline-black/10 dark:outline-white/10"
                   >
                     {line.imageUrl ? (
                       // eslint-disable-next-line @next/next/no-img-element

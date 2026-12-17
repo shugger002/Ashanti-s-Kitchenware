@@ -81,7 +81,7 @@ function StockThumb({ row }: { row: InventoryRow }) {
   if (row.imageUrl) {
     return (
       // eslint-disable-next-line @next/next/no-img-element
-      <img src={row.imageUrl} alt={row.imageAlt || row.productName} className="h-14 w-14 shrink-0 object-cover" />
+      <img src={row.imageUrl} alt={row.imageAlt || row.productName} className="aspect-[4/3] h-14 w-auto shrink-0 object-cover" />
     );
   }
   return (

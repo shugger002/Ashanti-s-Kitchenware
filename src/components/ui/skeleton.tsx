@@ -9,10 +9,10 @@ function dots(count: number) {
   return Array.from({ length: count }, (_, index) => index);
 }
 
-export function ProductCardSkeleton({ featured = false }: { featured?: boolean }) {
+export function ProductCardSkeleton() {
   return (
     <div className="flex flex-col">
-      <Skeleton className={cn("w-full", featured ? "aspect-[4/5]" : "aspect-square")} />
+      <Skeleton className="aspect-[4/3] w-full" />
       <Skeleton className="mt-3 h-4 w-3/4 md:mt-4 md:h-5" />
       <Skeleton className="mt-2 h-3 w-20" />
       <Skeleton className="mt-3 h-6 w-24" />
@@ -90,7 +90,7 @@ export function CategoryBrowseSkeleton() {
           ))}
         </div>
         <div className="min-w-0 flex-1 px-3 py-3">
-          <Skeleton className="w-full rounded-sm" style={{ aspectRatio: "2.9 / 1" }} />
+          <Skeleton className="aspect-[4/3] w-full rounded-sm" />
           <div className="mt-3">
             <Skeleton className="h-6 w-40" />
             <div className="mt-3">
@@ -106,7 +106,7 @@ export function CategoryBrowseSkeleton() {
 export function ShopProductsSkeleton() {
   return (
     <div aria-busy="true" role="status" aria-label="Loading products">
-      <Skeleton className="w-full rounded-sm" style={{ aspectRatio: "2.9 / 1" }} />
+      <Skeleton className="aspect-[4/3] w-full rounded-sm" />
       <div className="mt-3">
         <Skeleton className="h-6 w-40" />
         <div className="mt-3">
@@ -129,7 +129,7 @@ export function HomePageSkeleton() {
         <div className="mt-6 flex gap-4 overflow-hidden md:grid md:grid-cols-3">
           {dots(3).map((index) => (
             <div key={index} className="w-[78%] shrink-0 md:w-auto">
-              <Skeleton className="aspect-[4/5] w-full" />
+              <Skeleton className="aspect-[4/3] w-full" />
               <Skeleton className="mt-3 h-6 w-2/3" />
               <Skeleton className="mt-2 h-4 w-full" />
             </div>
@@ -166,7 +166,7 @@ export function HomeIntroSkeleton() {
       <ul className="mx-auto mt-8 grid max-w-6xl grid-cols-2 gap-2.5 px-4 lg:grid-cols-3 lg:px-8">
         {dots(6).map((index) => (
           <li key={index}>
-            <Skeleton className="aspect-[4/3] w-full md:h-64 md:aspect-auto" />
+            <Skeleton className="aspect-[4/3] w-full" />
           </li>
         ))}
       </ul>
@@ -190,7 +190,7 @@ export function ProductPageSkeleton() {
     <div className="mx-auto max-w-6xl px-4 py-6 pb-32 lg:px-8 lg:py-12" aria-busy="true" role="status" aria-label="Loading product">
       <Skeleton className="h-4 w-40" />
       <div className="mt-6 grid gap-8 lg:mt-8 lg:grid-cols-[1.1fr_0.9fr]">
-        <Skeleton className="aspect-square w-full" />
+        <Skeleton className="aspect-[4/3] w-full" />
         <div>
           <Skeleton className="h-3 w-24" />
           <Skeleton className="mt-3 h-10 w-3/4" />

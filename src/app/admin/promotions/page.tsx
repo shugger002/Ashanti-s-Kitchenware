@@ -32,7 +32,7 @@ function ProductThumb({ name, imageUrl }: { name: string; imageUrl: string | nul
   if (imageUrl) {
     return (
       // eslint-disable-next-line @next/next/no-img-element
-      <img src={imageUrl} alt={name} className="size-14 shrink-0 object-cover" />
+      <img src={imageUrl} alt={name} className="aspect-[4/3] h-14 w-auto shrink-0 object-cover" />
     );
   }
   return (

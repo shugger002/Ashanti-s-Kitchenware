@@ -85,15 +85,21 @@ function railFor(
   ];
 }
 
+const HERO_BANNER = {
+  src: "/demo/hero.jpg?v=2",
+  alt: "Kitchen utensils hung on a wall and arranged on a counter",
+};
+
 function bannerFor(category: Category | null, products: ProductCard[]) {
-  if (category?.imageUrl) {
+  if (!category) return HERO_BANNER;
+  if (category.imageUrl) {
     return { src: category.imageUrl, alt: category.name };
   }
   const photo = products.find((p) => p.primaryImage?.url)?.primaryImage;
   if (photo?.url) {
-    return { src: photo.url, alt: photo.alt || category?.name || "Kitchenware in this aisle" };
+    return { src: photo.url, alt: photo.alt || category.name };
   }
-  return null;
+  return HERO_BANNER;
 }
 
 function headingFor(
@@ -143,12 +149,16 @@ async function CategoryProducts({
   return (
     <>
       {banner ? (
-        <div className="overflow-hidden rounded-sm bg-background" style={{ aspectRatio: "2.9 / 1" }}>
+        <div className="overflow-hidden rounded-sm bg-background" style={{ aspectRatio: "4 / 3" }}>
           {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img src={banner.src} alt={banner.alt} className="size-full object-cover" />
+          <img
+            src={banner.src}
+            alt={banner.alt}
+            className={cn("size-full object-cover", banner.src.startsWith("/demo/hero") && "object-[center_42%]")}
+          />
         </div>
       ) : (
-        <div className="rounded-sm bg-surface" style={{ aspectRatio: "2.9 / 1" }} aria-hidden />
+        <div className="rounded-sm bg-surface" style={{ aspectRatio: "4 / 3" }} aria-hidden />
       )}
 
       <section className="mt-3 md:mt-4">

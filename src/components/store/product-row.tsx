@@ -15,7 +15,7 @@ export function ProductRow({ product, priority = false }: { product: ProductCard
     <article className="flex gap-3 py-3 md:gap-4 md:py-4">
       <Link
         href={`/products/${product.slug}`}
-        className="relative size-[4.75rem] shrink-0 overflow-hidden rounded-sm bg-background sm:size-20 md:size-24"
+        className="relative aspect-[4/3] h-[4.75rem] w-auto shrink-0 overflow-hidden rounded-sm bg-background sm:h-20 md:h-24"
       >
         {product.primaryImage?.url ? (
           // eslint-disable-next-line @next/next/no-img-element

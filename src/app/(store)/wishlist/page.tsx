@@ -52,7 +52,7 @@ export default function WishlistPage() {
               <div className="flex min-w-0 flex-1 items-center gap-4">
                 {item.imageUrl ? (
                   // eslint-disable-next-line @next/next/no-img-element
-                  <img src={item.imageUrl} alt="" className="h-20 w-20 shrink-0 rounded-2xl object-cover" />
+                  <img src={item.imageUrl} alt="" className="aspect-[4/3] h-20 w-auto shrink-0 rounded-2xl object-cover" />
                 ) : null}
                 <div className="min-w-0 flex-1">
                   <Link href={`/products/${item.slug}`} className="font-medium">
